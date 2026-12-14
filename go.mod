@@ -12,7 +12,7 @@ require (
 	github.com/blinklabs-io/plutigo v0.13.2
 	github.com/btcsuite/btcd/btcutil v1.2.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/utxorpc/go-codegen v0.19.2
+	github.com/utxorpc/go-codegen v0.20.0-dev.1
 	github.com/utxorpc/go-sdk v0.2.0
 	google.golang.org/protobuf v1.36.12
 )

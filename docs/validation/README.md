@@ -75,7 +75,7 @@ See [fees and collateral](../fees_and_collateral/README.md) and
 - **Ogmios:** lovelace parameters as `{"ada":{"lovelace":N}}` (v6.1+) are
   decoded; the old zero-fee bug is gone. See [Ogmios](../backends/ogmios.md).
 - **UTxO RPC:** no additional-UTxO evaluation; Apollo will not pass them.
-  Protocol is `v1beta` with v1alpha fallback. See [UTxO RPC](../backends/utxorpc.md).
+  Protocol is `v1` with v1beta and v1alpha fallback. See [UTxO RPC](../backends/utxorpc.md).
 - **Blockfrost:** evaluate-path and `UtxoByRef` TxHash fixes; see
   [Blockfrost](../backends/blockfrost.md).
 

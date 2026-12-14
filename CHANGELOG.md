@@ -142,6 +142,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `backend/utxorpc` prefers `utxorpc.v1` and falls back to v1beta and then
+  v1alpha only while the server reports a version `UNIMPLEMENTED`. On v1 it
+  reads the Dijkstra guarding redeemer purpose from `EvalTx` and the
+  reference-script tier stride, multiplier and per-transaction size limit
+  from `ReadParams`. `EvaluateTx` now reads a Dijkstra transaction's
+  redeemers, where it previously failed to decode one with a guarding
+  redeemer. This requires go-codegen v0.20.0-dev.1, a pre-release.
 - `github.com/utxorpc/go-sdk` is upgraded to v0.2.0, which adds the
   `ReadGenesis` client the UTxO RPC backend now uses.
 - **Breaking:** `blockfrost.NewBlockFrostChainContext` uses the base URL as
