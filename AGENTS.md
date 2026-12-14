@@ -215,7 +215,6 @@ test -z "$(gofmt -l .)"
 GOOS=linux GOARCH=386 go vet ./...
 GOOS=linux GOARCH=386 go test -count=1 ./...
 golangci-lint run
-govulncheck ./...
 ```
 
 Select checks in proportion to the change:
@@ -236,7 +235,7 @@ read its exit status. List every skipped expected check and the concrete reason.
 
 CI currently tests Go 1.26.x and the floating Go 1.27 release, runs race
 detection, checks formatting and module tidiness, vets and tests `linux/386`,
-runs `golangci-lint`, scans with `govulncheck`, and performs CodeQL analysis.
+runs `golangci-lint`, and performs CodeQL analysis.
 Read `.github/workflows/` before changing CI assumptions.
 
 ## Code Review Guide
