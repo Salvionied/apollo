@@ -12,17 +12,19 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	cardano "github.com/utxorpc/go-codegen/utxorpc/v1/cardano"
+	query "github.com/utxorpc/go-codegen/utxorpc/v1/query"
 	alphacardano "github.com/utxorpc/go-codegen/utxorpc/v1alpha/cardano"
 	alphaquery "github.com/utxorpc/go-codegen/utxorpc/v1alpha/query"
-	cardano "github.com/utxorpc/go-codegen/utxorpc/v1beta/cardano"
-	query "github.com/utxorpc/go-codegen/utxorpc/v1beta/query"
 
 	"github.com/Salvionied/apollo/v2/backend"
 )
 
 // queryServer is a gRPC server for the query RPCs behind protocol and genesis
 // parameters. It answers each RPC from replies, keyed by method name, and
-// counts the calls it receives. A method without a reply is UNIMPLEMENTED.
+// counts the calls it receives. A utxorpc.v1 method is keyed by its bare name,
+// and v1beta and v1alpha methods by "beta." and "alpha." prefixes. A method
+// without a reply is UNIMPLEMENTED.
 type queryServer struct {
 	mu      sync.Mutex
 	replies map[string]queryReply
@@ -48,8 +50,11 @@ func newQueryServer(t *testing.T, replies map[string]queryReply) (*queryServer, 
 
 func (s *queryServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	method := req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]
-	if strings.Contains(req.URL.Path, "utxorpc.v1alpha.") {
+	switch {
+	case strings.Contains(req.URL.Path, "utxorpc.v1alpha."):
 		method = "alpha." + method
+	case strings.Contains(req.URL.Path, "utxorpc.v1beta."):
+		method = "beta." + method
 	}
 	s.mu.Lock()
 	s.calls[method]++
@@ -271,6 +276,9 @@ func TestGenesisParamsFallsBackToV1Alpha(t *testing.T) {
 		t.Fatalf("GenesisParams() = %+v, want mainnet values", gp)
 	}
 	if n := server.callCount("ReadGenesis"); n != 1 {
+		t.Fatalf("v1 ReadGenesis called %d times, want 1", n)
+	}
+	if n := server.callCount("beta.ReadGenesis"); n != 1 {
 		t.Fatalf("v1beta ReadGenesis called %d times, want 1", n)
 	}
 }
@@ -293,7 +301,7 @@ func TestGenesisParamsIgnoresNegotiatedVersion(t *testing.T) {
 		paramsMethod  string
 		genesisMethod string
 	}{
-		"v1beta params, v1alpha genesis": {
+		"v1 params, v1alpha genesis": {
 			replies: map[string]queryReply{
 				"ReadParams": paramsReply(),
 				"alpha.ReadGenesis": {msg: &alphaquery.ReadGenesisResponse{
@@ -303,7 +311,17 @@ func TestGenesisParamsIgnoresNegotiatedVersion(t *testing.T) {
 			paramsMethod:  "ReadParams",
 			genesisMethod: "alpha.ReadGenesis",
 		},
-		"v1alpha params, v1beta genesis": {
+		"v1beta params, v1alpha genesis": {
+			replies: map[string]queryReply{
+				"beta.ReadParams": paramsReply(),
+				"alpha.ReadGenesis": {msg: &alphaquery.ReadGenesisResponse{
+					Config: &alphaquery.ReadGenesisResponse_Cardano{Cardano: alphaGenesis},
+				}},
+			},
+			paramsMethod:  "beta.ReadParams",
+			genesisMethod: "alpha.ReadGenesis",
+		},
+		"v1alpha params, v1 genesis": {
 			replies: map[string]queryReply{
 				"alpha.ReadParams": {msg: &alphaquery.ReadParamsResponse{
 					Values: &alphaquery.AnyChainParams{
@@ -442,5 +460,88 @@ func TestGenesisParamsUnimplementedIsUnsupported(t *testing.T) {
 	var unsupported *backend.UnsupportedError
 	if !errors.As(err, &unsupported) || unsupported.Capability != backend.CapabilityGenesisParams {
 		t.Fatalf("unexpected unsupported error: %#v", err)
+	}
+}
+
+func refScriptParamsReply(mutate func(*cardano.PParams)) queryReply {
+	params := testPParams()
+	mutate(params)
+	return queryReply{msg: &query.ReadParamsResponse{
+		Values: &query.AnyChainParams{
+			Params: &query.AnyChainParams_Cardano{Cardano: params},
+		},
+	}}
+}
+
+// TestProtocolParamsReadsDijkstraReferenceScriptTiers covers the Dijkstra
+// reference-script parameters that only utxorpc.v1 reports.
+func TestProtocolParamsReadsDijkstraReferenceScriptTiers(t *testing.T) {
+	stride, maxSize := uint64(30_000), uint64(204_800)
+	_, ctx := newQueryServer(t, map[string]queryReply{
+		"ReadParams": refScriptParamsReply(func(p *cardano.PParams) {
+			p.RefScriptCostStride = &stride
+			p.RefScriptCostMultiplier = &cardano.RationalNumber{Numerator: 13, Denominator: 10}
+			p.MaxRefScriptSizePerTx = &maxSize
+		}),
+	})
+	pp, err := ctx.ProtocolParams()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pp.HasRefScriptTierParams() {
+		t.Fatal("HasRefScriptTierParams() = false, want true")
+	}
+	if pp.RefScriptSizeIncrement() != 30_000 {
+		t.Errorf("RefScriptSizeIncrement() = %d, want 30000", pp.RefScriptSizeIncrement())
+	}
+	if got := pp.RefScriptMultiplierRational(); got.Cmp(big.NewRat(13, 10)) != 0 {
+		t.Errorf("RefScriptMultiplierRational() = %s, want 13/10", got)
+	}
+	if pp.MaximumReferenceScriptsSize != 204_800 {
+		t.Errorf("MaximumReferenceScriptsSize = %d, want 204800", pp.MaximumReferenceScriptsSize)
+	}
+}
+
+// TestProtocolParamsWithoutReferenceScriptTiers covers a Conway-era server,
+// which leaves the Dijkstra parameters unset, so the Conway defaults apply.
+func TestProtocolParamsWithoutReferenceScriptTiers(t *testing.T) {
+	_, ctx := newQueryServer(t, map[string]queryReply{"ReadParams": paramsReply()})
+	pp, err := ctx.ProtocolParams()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pp.HasRefScriptTierParams() || pp.MaximumReferenceScriptsSize != 0 {
+		t.Fatalf(
+			"Conway parameters reported tiers %t and max size %d, want none",
+			pp.HasRefScriptTierParams(), pp.MaximumReferenceScriptsSize,
+		)
+	}
+}
+
+func TestProtocolParamsRejectsMalformedReferenceScriptTiers(t *testing.T) {
+	stride, zero := uint64(25_600), uint64(0)
+	multiplier := &cardano.RationalNumber{Numerator: 6, Denominator: 5}
+	for name, mutate := range map[string]func(*cardano.PParams){
+		"stride without multiplier": func(p *cardano.PParams) { p.RefScriptCostStride = &stride },
+		"multiplier without stride": func(p *cardano.PParams) { p.RefScriptCostMultiplier = multiplier },
+		"zero stride": func(p *cardano.PParams) {
+			p.RefScriptCostStride = &zero
+			p.RefScriptCostMultiplier = multiplier
+		},
+		"zero denominator": func(p *cardano.PParams) {
+			p.RefScriptCostStride = &stride
+			p.RefScriptCostMultiplier = &cardano.RationalNumber{Numerator: 6}
+		},
+		"non-positive numerator": func(p *cardano.PParams) {
+			p.RefScriptCostStride = &stride
+			p.RefScriptCostMultiplier = &cardano.RationalNumber{Numerator: -6, Denominator: 5}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, ctx := newQueryServer(t, map[string]queryReply{"ReadParams": refScriptParamsReply(mutate)})
+			if _, err := ctx.ProtocolParams(); err == nil || !strings.Contains(err.Error(), "reference script cost") {
+				t.Fatalf("ProtocolParams() error = %v, want a reference script cost error", err)
+			}
+		})
 	}
 }

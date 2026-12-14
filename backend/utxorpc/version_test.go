@@ -20,14 +20,17 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	cardano "github.com/utxorpc/go-codegen/utxorpc/v1/cardano"
+	query "github.com/utxorpc/go-codegen/utxorpc/v1/query"
+	submit "github.com/utxorpc/go-codegen/utxorpc/v1/submit"
+	syncpb "github.com/utxorpc/go-codegen/utxorpc/v1/sync"
 	alphacardano "github.com/utxorpc/go-codegen/utxorpc/v1alpha/cardano"
 	alphaquery "github.com/utxorpc/go-codegen/utxorpc/v1alpha/query"
 	alphasubmit "github.com/utxorpc/go-codegen/utxorpc/v1alpha/submit"
 	alphasync "github.com/utxorpc/go-codegen/utxorpc/v1alpha/sync"
-	cardano "github.com/utxorpc/go-codegen/utxorpc/v1beta/cardano"
-	query "github.com/utxorpc/go-codegen/utxorpc/v1beta/query"
-	submit "github.com/utxorpc/go-codegen/utxorpc/v1beta/submit"
-	syncpb "github.com/utxorpc/go-codegen/utxorpc/v1beta/sync"
+	betaquery "github.com/utxorpc/go-codegen/utxorpc/v1beta/query"
+	betasubmit "github.com/utxorpc/go-codegen/utxorpc/v1beta/submit"
+	betasync "github.com/utxorpc/go-codegen/utxorpc/v1beta/sync"
 )
 
 // versionTestAddress builds a synthetic mainnet address for driving Utxos().
@@ -63,8 +66,11 @@ func grpcFrame(msg []byte) []byte {
 func (r *versionRouter) payloadFor(path string) []byte {
 	if strings.Contains(path, "SubmitTx") && r.submitRef != nil {
 		var msg proto.Message = &submit.SubmitTxResponse{Ref: r.submitRef}
-		if strings.Contains(path, "utxorpc.v1alpha.") {
+		switch {
+		case strings.Contains(path, "utxorpc.v1alpha."):
 			msg = &alphasubmit.SubmitTxResponse{Ref: r.submitRef}
+		case strings.Contains(path, "utxorpc.v1beta."):
+			msg = &betasubmit.SubmitTxResponse{Ref: r.submitRef}
 		}
 		encoded, err := proto.Marshal(msg)
 		if err != nil {
@@ -79,11 +85,16 @@ func (r *versionRouter) payloadFor(path string) []byte {
 		encoded []byte
 		err     error
 	)
-	if strings.Contains(path, "utxorpc.v1alpha.") {
+	switch {
+	case strings.Contains(path, "utxorpc.v1alpha."):
 		encoded, err = proto.Marshal(&alphasync.ReadTipResponse{
 			Tip: &alphasync.BlockRef{Slot: testTipSlot},
 		})
-	} else {
+	case strings.Contains(path, "utxorpc.v1beta."):
+		encoded, err = proto.Marshal(&betasync.ReadTipResponse{
+			Tip: &betasync.BlockRef{Slot: testTipSlot},
+		})
+	default:
 		encoded, err = proto.Marshal(&syncpb.ReadTipResponse{
 			Tip: &syncpb.BlockRef{Slot: testTipSlot},
 		})
@@ -99,9 +110,9 @@ const testTipSlot = 4242
 
 // versionRouter serves only the proto packages it is told to, answering
 // everything else with gRPC UNIMPLEMENTED, which is how a server that exposes
-// one version but not the other behaves.
+// some versions but not others behaves.
 type versionRouter struct {
-	serve     string // proto package fragment to accept, e.g. "utxorpc.v1alpha."
+	serve     string // proto package fragment to accept, e.g. "utxorpc.v1alpha."; "utxorpc." accepts all
 	submitRef []byte
 
 	mu    sync.Mutex
@@ -111,7 +122,7 @@ type versionRouter struct {
 func TestSubmitTxVerifiesIDAcrossProtocolVersions(t *testing.T) {
 	txCbor := []byte{0x84, 0xa0, 0xa0, 0xf5, 0xf6}
 	want := common.Blake2b256Hash([]byte{0xa0})
-	for _, version := range []string{"utxorpc.v1beta.", "utxorpc.v1alpha."} {
+	for _, version := range []string{"utxorpc.v1.", "utxorpc.v1beta.", "utxorpc.v1alpha."} {
 		for _, mismatch := range []bool{false, true} {
 			name := version + "matching"
 			if mismatch {
@@ -231,15 +242,20 @@ func TestUtxoByRefRejectsMismatchedResponseAcrossVersions(t *testing.T) {
 	var requested, returned common.Blake2b256
 	requested[0] = 1
 	returned[0] = 2
-	for _, version := range []string{"utxorpc.v1beta.", "utxorpc.v1alpha."} {
+	for _, version := range []string{"utxorpc.v1.", "utxorpc.v1beta.", "utxorpc.v1alpha."} {
 		t.Run(version, func(t *testing.T) {
 			var payload []byte
 			var err error
-			if version == "utxorpc.v1alpha." {
+			switch version {
+			case "utxorpc.v1alpha.":
 				payload, err = proto.Marshal(&alphaquery.ReadUtxosResponse{Items: []*alphaquery.AnyUtxoData{{
 					NativeBytes: nativeBytes, TxoRef: &alphaquery.TxoRef{Hash: returned.Bytes(), Index: 3},
 				}}})
-			} else {
+			case "utxorpc.v1beta.":
+				payload, err = proto.Marshal(&betaquery.ReadUtxosResponse{Items: []*betaquery.AnyUtxoData{{
+					NativeBytes: nativeBytes, TxoRef: &betaquery.TxoRef{Hash: returned.Bytes(), Index: 3},
+				}}})
+			default:
 				payload, err = proto.Marshal(&query.ReadUtxosResponse{Items: []*query.AnyUtxoData{{
 					NativeBytes: nativeBytes, TxoRef: &query.TxoRef{Hash: returned.Bytes(), Index: 3},
 				}}})
@@ -271,10 +287,30 @@ func TestUtxoByRefRejectsMismatchedResponseAcrossVersions(t *testing.T) {
 	}
 }
 
-// TestFallsBackToV1AlphaWhenV1BetaUnimplemented covers the Dolos-style
-// deployment that serves only the older services: the v1beta attempt returns
-// UNIMPLEMENTED and the call must succeed against v1alpha rather than failing.
-func TestFallsBackToV1AlphaWhenV1BetaUnimplemented(t *testing.T) {
+// TestFallsBackToV1BetaWhenV1Unimplemented covers the current Dolos and
+// Dingo deployments, which serve v1beta and v1alpha but not v1: the v1
+// attempt returns UNIMPLEMENTED and the call must succeed against v1beta.
+func TestFallsBackToV1BetaWhenV1Unimplemented(t *testing.T) {
+	router, srv := newVersionRouter(t, "utxorpc.v1beta.")
+	cc := NewUtxoRpcChainContext(srv.URL, 1, nil)
+
+	slot, err := cc.TipContext(t.Context())
+	if err != nil {
+		t.Fatalf("expected the v1beta fallback to answer, got: %v", err)
+	}
+	if slot != testTipSlot {
+		t.Errorf("slot = %d, want %d from the v1beta server", slot, testTipSlot)
+	}
+	assertAttempts(t, router.recorded(), "utxorpc.v1.", "utxorpc.v1beta.")
+	if got := cc.negotiatedVersion(); got != protoVersionV1Beta {
+		t.Errorf("negotiated version = %s, want v1beta", got)
+	}
+}
+
+// TestFallsBackToV1AlphaWhenNewerVersionsUnimplemented covers a deployment
+// that serves only the oldest services: the v1 and v1beta attempts return
+// UNIMPLEMENTED and the call must succeed against v1alpha.
+func TestFallsBackToV1AlphaWhenNewerVersionsUnimplemented(t *testing.T) {
 	router, srv := newVersionRouter(t, "utxorpc.v1alpha.")
 	cc := NewUtxoRpcChainContext(srv.URL, 1, nil)
 
@@ -285,19 +321,23 @@ func TestFallsBackToV1AlphaWhenV1BetaUnimplemented(t *testing.T) {
 	if slot != testTipSlot {
 		t.Errorf("slot = %d, want %d from the v1alpha server", slot, testTipSlot)
 	}
-
-	paths := router.recorded()
-	if len(paths) != 2 {
-		t.Fatalf("expected a v1beta attempt then a v1alpha retry, got %v", paths)
-	}
-	if !strings.Contains(paths[0], "utxorpc.v1beta.") {
-		t.Errorf("first attempt was not v1beta: %s", paths[0])
-	}
-	if !strings.Contains(paths[1], "utxorpc.v1alpha.") {
-		t.Errorf("fallback was not v1alpha: %s", paths[1])
-	}
+	assertAttempts(t, router.recorded(), "utxorpc.v1.", "utxorpc.v1beta.", "utxorpc.v1alpha.")
 	if got := cc.negotiatedVersion(); got != protoVersionV1Alpha {
 		t.Errorf("negotiated version = %s, want v1alpha", got)
+	}
+}
+
+// assertAttempts checks that the recorded request paths went to the given
+// proto packages, in order.
+func assertAttempts(t *testing.T, paths []string, packages ...string) {
+	t.Helper()
+	if len(paths) != len(packages) {
+		t.Fatalf("expected attempts on %v, got %v", packages, paths)
+	}
+	for i, pkg := range packages {
+		if !strings.Contains(paths[i], "/"+pkg) {
+			t.Errorf("attempt %d went to %s, want %s", i, paths[i], pkg)
+		}
 	}
 }
 
@@ -313,23 +353,25 @@ func TestNegotiationIsStickyPerContext(t *testing.T) {
 		}
 	}
 
-	var betaAttempts int
-	for _, p := range router.recorded() {
-		if strings.Contains(p, "utxorpc.v1beta.") {
-			betaAttempts++
+	for _, pkg := range []string{"utxorpc.v1.", "utxorpc.v1beta."} {
+		var attempts int
+		for _, p := range router.recorded() {
+			if strings.Contains(p, "/"+pkg) {
+				attempts++
+			}
 		}
-	}
-	if betaAttempts != 1 {
-		t.Errorf(
-			"v1beta was attempted %d times across 3 calls, want 1: %v",
-			betaAttempts, router.recorded(),
-		)
+		if attempts != 1 {
+			t.Errorf(
+				"%s was attempted %d times across 3 calls, want 1: %v",
+				pkg, attempts, router.recorded(),
+			)
+		}
 	}
 }
 
-// TestPrefersV1BetaWhenAvailable confirms a server offering both is used on
-// v1beta, and that no v1alpha request is ever made.
-func TestPrefersV1BetaWhenAvailable(t *testing.T) {
+// TestPrefersV1WhenAvailable confirms a server offering every version is used
+// on v1, and that no older version is ever contacted.
+func TestPrefersV1WhenAvailable(t *testing.T) {
 	router, srv := newVersionRouter(t, "utxorpc.")
 	cc := NewUtxoRpcChainContext(srv.URL, 1, nil)
 
@@ -340,18 +382,15 @@ func TestPrefersV1BetaWhenAvailable(t *testing.T) {
 	if slot != testTipSlot {
 		t.Errorf("slot = %d, want %d", slot, testTipSlot)
 	}
-	for _, p := range router.recorded() {
-		if strings.Contains(p, "utxorpc.v1alpha.") {
-			t.Errorf("v1alpha was contacted although v1beta answered: %s", p)
-		}
-	}
-	if got := cc.negotiatedVersion(); got != protoVersionV1Beta {
-		t.Errorf("negotiated version = %s, want v1beta", got)
+	assertAttempts(t, router.recorded(), "utxorpc.v1.")
+	if got := cc.negotiatedVersion(); got != protoVersionV1 {
+		t.Errorf("negotiated version = %s, want v1", got)
 	}
 }
 
-// TestFallbackAppliesToEveryOperation makes sure no call site was left wired
-// directly to the v1beta client.
+// TestFallbackAppliesToEveryOperation makes sure every call site tries v1
+// first and falls back through v1beta to v1alpha, so none was left wired
+// directly to one version's client.
 func TestFallbackAppliesToEveryOperation(t *testing.T) {
 	addr := versionTestAddress(t)
 	ops := map[string]func(*UtxoRpcChainContext) error{
@@ -367,8 +406,16 @@ func TestFallbackAppliesToEveryOperation(t *testing.T) {
 			_, err := c.UtxosContext(t.Context(), addr)
 			return err
 		},
+		"UtxoByRef": func(c *UtxoRpcChainContext) error {
+			_, err := c.UtxoByRefContext(t.Context(), common.Blake2b256{}, 0)
+			return err
+		},
 		"SubmitTx": func(c *UtxoRpcChainContext) error {
 			_, err := c.SubmitTxContext(t.Context(), []byte{0x00})
+			return err
+		},
+		"EvaluateTx": func(c *UtxoRpcChainContext) error {
+			_, err := c.EvaluateTxContext(t.Context(), testTxCbor(t, false, common.RedeemerTagSpend), nil)
 			return err
 		},
 	}
@@ -377,33 +424,38 @@ func TestFallbackAppliesToEveryOperation(t *testing.T) {
 			router, srv := newVersionRouter(t, "utxorpc.v1alpha.")
 			cc := NewUtxoRpcChainContext(srv.URL, 1, nil)
 			// Errors from parsing an empty response body are fine; what matters
-			// is that a v1alpha request was attempted at all.
+			// is the order of the attempts.
 			_ = op(cc)
-			var sawAlpha bool
-			for _, p := range router.recorded() {
-				if strings.Contains(p, "utxorpc.v1alpha.") {
-					sawAlpha = true
-				}
-			}
-			if !sawAlpha {
-				t.Errorf(
-					"%s never fell back to v1alpha; paths: %v",
-					name, router.recorded(),
-				)
-			}
+			assertAttempts(t, router.recorded(), "utxorpc.v1.", "utxorpc.v1beta.", "utxorpc.v1alpha.")
 		})
 	}
 }
 
-func TestUtxosRejectsOversizedResponseForBothVersions(t *testing.T) {
+// emptySearchUtxosResponse returns an empty SearchUtxos response of the given
+// version's type.
+func emptySearchUtxosResponse(version protoVersion) proto.Message {
+	switch version {
+	case protoVersionV1:
+		return &query.SearchUtxosResponse{}
+	case protoVersionV1Beta:
+		return &betaquery.SearchUtxosResponse{}
+	default:
+		return &alphaquery.SearchUtxosResponse{}
+	}
+}
+
+func TestUtxosRejectsOversizedResponseForEveryVersion(t *testing.T) {
 	token := strings.Repeat("x", 16*1024*1024)
-	for _, version := range []protoVersion{protoVersionV1Beta, protoVersionV1Alpha} {
+	for _, version := range []protoVersion{protoVersionV1, protoVersionV1Beta, protoVersionV1Alpha} {
 		t.Run(version.String(), func(t *testing.T) {
 			var payload []byte
 			var err error
-			if version == protoVersionV1Beta {
+			switch version {
+			case protoVersionV1:
 				payload, err = proto.Marshal(&query.SearchUtxosResponse{NextToken: &token})
-			} else {
+			case protoVersionV1Beta:
+				payload, err = proto.Marshal(&betaquery.SearchUtxosResponse{NextToken: &token})
+			default:
 				payload, err = proto.Marshal(&alphaquery.SearchUtxosResponse{NextToken: token})
 			}
 			if err != nil {
@@ -432,17 +484,12 @@ func TestUtxosRejectsOversizedResponseForBothVersions(t *testing.T) {
 	}
 }
 
-func TestUtxosRejectsCompressedOversizedResponseForBothVersions(t *testing.T) {
+func TestUtxosRejectsCompressedOversizedResponseForEveryVersion(t *testing.T) {
 	unknown := protowire.AppendTag(nil, 100, protowire.BytesType)
 	unknown = protowire.AppendBytes(unknown, []byte(strings.Repeat("x", 17*1024*1024)))
-	for _, version := range []protoVersion{protoVersionV1Beta, protoVersionV1Alpha} {
+	for _, version := range []protoVersion{protoVersionV1, protoVersionV1Beta, protoVersionV1Alpha} {
 		t.Run(version.String(), func(t *testing.T) {
-			var message proto.Message
-			if version == protoVersionV1Beta {
-				message = &query.SearchUtxosResponse{}
-			} else {
-				message = &alphaquery.SearchUtxosResponse{}
-			}
+			message := emptySearchUtxosResponse(version)
 			message.ProtoReflect().SetUnknown(unknown)
 			payload, err := proto.Marshal(message)
 			if err != nil {
@@ -482,15 +529,10 @@ func TestUtxosRejectsCompressedOversizedResponseForBothVersions(t *testing.T) {
 	}
 }
 
-func TestUtxosAcceptsCompressedResponseForBothVersions(t *testing.T) {
-	for _, version := range []protoVersion{protoVersionV1Beta, protoVersionV1Alpha} {
+func TestUtxosAcceptsCompressedResponseForEveryVersion(t *testing.T) {
+	for _, version := range []protoVersion{protoVersionV1, protoVersionV1Beta, protoVersionV1Alpha} {
 		t.Run(version.String(), func(t *testing.T) {
-			var message proto.Message
-			if version == protoVersionV1Beta {
-				message = &query.SearchUtxosResponse{}
-			} else {
-				message = &alphaquery.SearchUtxosResponse{}
-			}
+			message := emptySearchUtxosResponse(version)
 			payload, err := proto.Marshal(message)
 			if err != nil {
 				t.Fatal(err)
@@ -529,7 +571,7 @@ func TestUtxosAcceptsCompressedResponseForBothVersions(t *testing.T) {
 	}
 }
 
-func TestUtxosRejectsDuplicateReferencesForBothVersions(t *testing.T) {
+func TestUtxosRejectsDuplicateReferencesForEveryVersion(t *testing.T) {
 	addr := versionTestAddress(t)
 	output := babbage.BabbageTransactionOutput{
 		OutputAddress: addr,
@@ -540,14 +582,18 @@ func TestUtxosRejectsDuplicateReferencesForBothVersions(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := make([]byte, common.Blake2b256Size)
-	for _, version := range []protoVersion{protoVersionV1Beta, protoVersionV1Alpha} {
+	for _, version := range []protoVersion{protoVersionV1, protoVersionV1Beta, protoVersionV1Alpha} {
 		t.Run(version.String(), func(t *testing.T) {
 			var payload []byte
 			var err error
-			if version == protoVersionV1Beta {
+			switch version {
+			case protoVersionV1:
 				item := &query.AnyUtxoData{NativeBytes: nativeBytes, TxoRef: &query.TxoRef{Hash: hash, Index: 3}}
 				payload, err = proto.Marshal(&query.SearchUtxosResponse{Items: []*query.AnyUtxoData{item, item}})
-			} else {
+			case protoVersionV1Beta:
+				item := &betaquery.AnyUtxoData{NativeBytes: nativeBytes, TxoRef: &betaquery.TxoRef{Hash: hash, Index: 3}}
+				payload, err = proto.Marshal(&betaquery.SearchUtxosResponse{Items: []*betaquery.AnyUtxoData{item, item}})
+			default:
 				item := &alphaquery.AnyUtxoData{NativeBytes: nativeBytes, TxoRef: &alphaquery.TxoRef{Hash: hash, Index: 3}}
 				payload, err = proto.Marshal(&alphaquery.SearchUtxosResponse{Items: []*alphaquery.AnyUtxoData{item, item}})
 			}
@@ -620,7 +666,7 @@ func TestUtxosReadsCompleteResultAcrossLargePages(t *testing.T) {
 
 // TestNonUnimplementedErrorsDoNotFallBack guards the fallback trigger. A
 // transport or application error says nothing about which proto version a
-// server speaks, so retrying it against the other version would double the
+// server speaks, so retrying it against another version would multiply the
 // failure latency and hide the real cause.
 func TestNonUnimplementedErrorsDoNotFallBack(t *testing.T) {
 	rec := &versionRouter{serve: "\x00never matches"}
@@ -646,11 +692,7 @@ func TestNonUnimplementedErrorsDoNotFallBack(t *testing.T) {
 		t.Fatal("expected the permission error to be returned")
 	}
 
-	for _, p := range rec.recorded() {
-		if strings.Contains(p, "utxorpc.v1alpha.") {
-			t.Errorf("fell back to v1alpha on a non-UNIMPLEMENTED error: %s", p)
-		}
-	}
+	assertAttempts(t, rec.recorded(), "utxorpc.v1.")
 	if got := cc.negotiatedVersion(); got != protoVersionUnknown {
 		t.Errorf(
 			"negotiated version = %s after a transport-level failure, want unknown",
@@ -660,7 +702,7 @@ func TestNonUnimplementedErrorsDoNotFallBack(t *testing.T) {
 }
 
 // TestTranscodeRejectsUnrepresentableFields proves the runtime guard fires when
-// a v1alpha message carries a field the v1beta message cannot represent, rather
+// an older message carries a field the v1 message cannot represent, rather
 // than silently dropping it.
 func TestTranscodeRejectsUnrepresentableFields(t *testing.T) {
 	src := &alphasync.ReadTipResponse{}
@@ -694,13 +736,6 @@ func TestTranscodePreservesValues(t *testing.T) {
 	}
 }
 
-// TestProtoPackagesRemainWireCompatible is the guard behind the transcode
-// approach: every message Apollo reprojects must assign the same field numbers
-// and kinds in both proto packages. If a future codegen release diverges, this
-// fails here rather than silently dropping data at runtime.
-//
-// Only the four responses that are actually reprojected are listed. UTxO
-// responses are deliberately absent because they are not wire compatible; see
 // TestUtxoValueSchemasDifferBetweenVersions records how the parsed Cardano
 // value structures differ, which is why UTxO responses are converted per
 // version instead of reprojected.
@@ -708,43 +743,43 @@ func TestTranscodePreservesValues(t *testing.T) {
 // The difference is not a wire-type change: Asset field 2 is a BigInt message
 // in both. v1alpha names it output_coin and adds mint_coin at field 3 for the
 // minting case, while v1beta uses one quantity field for both; v1alpha also
-// carries Multiasset.redeemer at field 3, which v1beta drops. Those extra
-// v1alpha fields have no v1beta counterpart, so reprojecting a message that
-// used them would move them into unknown fields.
+// carries Multiasset.redeemer at field 3, which v1beta and v1 drop. Those
+// extra v1alpha fields have no counterpart in the newer versions, so
+// reprojecting a message that used them would move them into unknown fields.
 func TestUtxoValueSchemasDifferBetweenVersions(t *testing.T) {
 	alphaAsset := (&alphacardano.Asset{}).ProtoReflect().Descriptor()
-	betaAsset := (&cardano.Asset{}).ProtoReflect().Descriptor()
+	newAsset := (&cardano.Asset{}).ProtoReflect().Descriptor()
 
 	alphaField2 := alphaAsset.Fields().ByNumber(2)
-	betaField2 := betaAsset.Fields().ByNumber(2)
-	if alphaField2 == nil || betaField2 == nil {
+	newField2 := newAsset.Fields().ByNumber(2)
+	if alphaField2 == nil || newField2 == nil {
 		t.Fatal("expected both Asset messages to define field 2")
 	}
 	// Same wire type, different name: the quantity itself does carry across.
-	if alphaField2.Kind() != betaField2.Kind() {
+	if alphaField2.Kind() != newField2.Kind() {
 		t.Errorf(
-			"Asset field 2 kind changed: v1alpha %s, v1beta %s",
-			alphaField2.Kind(), betaField2.Kind(),
+			"Asset field 2 kind changed: v1alpha %s, v1 %s",
+			alphaField2.Kind(), newField2.Kind(),
 		)
 	}
-	if alphaField2.Name() == betaField2.Name() {
+	if alphaField2.Name() == newField2.Name() {
 		t.Errorf(
 			"Asset field 2 now has the same name in both versions (%s)",
 			alphaField2.Name(),
 		)
 	}
 	t.Logf(
-		"Asset field 2: v1alpha %s, v1beta %s, both %s",
-		alphaField2.Name(), betaField2.Name(), alphaField2.Kind(),
+		"Asset field 2: v1alpha %s, v1 %s, both %s",
+		alphaField2.Name(), newField2.Name(), alphaField2.Kind(),
 	)
 
 	// Fields present only in v1alpha, which a reprojection could not represent.
 	for _, only := range []struct {
 		msg   protoreflect.MessageDescriptor
-		beta  protoreflect.MessageDescriptor
+		newer protoreflect.MessageDescriptor
 		field protoreflect.FieldNumber
 	}{
-		{alphaAsset, betaAsset, 3},
+		{alphaAsset, newAsset, 3},
 		{
 			(&alphacardano.Multiasset{}).ProtoReflect().Descriptor(),
 			(&cardano.Multiasset{}).ProtoReflect().Descriptor(),
@@ -756,9 +791,9 @@ func TestUtxoValueSchemasDifferBetweenVersions(t *testing.T) {
 			t.Errorf("%s: expected field %d in v1alpha", only.msg.FullName(), only.field)
 			continue
 		}
-		if only.beta.Fields().ByNumber(only.field) != nil {
+		if only.newer.Fields().ByNumber(only.field) != nil {
 			t.Errorf(
-				"%s field %d (%s) now exists in v1beta too; the schemas may have converged",
+				"%s field %d (%s) now exists in v1 too; the schemas may have converged",
 				only.msg.FullName(), only.field, af.Name(),
 			)
 			continue
@@ -767,9 +802,9 @@ func TestUtxoValueSchemasDifferBetweenVersions(t *testing.T) {
 	}
 }
 
-// TestUtxoConversionSharedAcrossVersions confirms both versions' converters
-// produce the same UTxO from the same native bytes, which is the property that
-// makes converting per version safe rather than duplicative.
+// TestUtxoConversionSharedAcrossVersions confirms every version's converter
+// produces the same UTxO from the same native bytes, which is the property
+// that makes converting per version safe rather than duplicative.
 func TestUtxoConversionSharedAcrossVersions(t *testing.T) {
 	addr := versionTestAddress(t)
 	output := babbage.BabbageTransactionOutput{
@@ -785,142 +820,167 @@ func TestUtxoConversionSharedAcrossVersions(t *testing.T) {
 		hash[i] = 0x11
 	}
 
-	betaUtxo, err := utxoFromRpc(&query.AnyUtxoData{
-		NativeBytes: nativeBytes,
-		TxoRef:      &query.TxoRef{Hash: hash, Index: 3},
-	})
-	if err != nil {
-		t.Fatalf("v1beta conversion: %v", err)
+	converted := map[string]func() (common.Utxo, error){
+		"v1": func() (common.Utxo, error) {
+			return utxoFromRpc(&query.AnyUtxoData{
+				NativeBytes: nativeBytes,
+				TxoRef:      &query.TxoRef{Hash: hash, Index: 3},
+			})
+		},
+		"v1beta": func() (common.Utxo, error) {
+			return utxoFromRpcBeta(&betaquery.AnyUtxoData{
+				NativeBytes: nativeBytes,
+				TxoRef:      &betaquery.TxoRef{Hash: hash, Index: 3},
+			})
+		},
+		"v1alpha": func() (common.Utxo, error) {
+			return utxoFromRpcAlpha(&alphaquery.AnyUtxoData{
+				NativeBytes: nativeBytes,
+				TxoRef:      &alphaquery.TxoRef{Hash: hash, Index: 3},
+			})
+		},
 	}
-	alphaUtxo, err := utxoFromRpcAlpha(&alphaquery.AnyUtxoData{
-		NativeBytes: nativeBytes,
-		TxoRef:      &alphaquery.TxoRef{Hash: hash, Index: 3},
-	})
-	if err != nil {
-		t.Fatalf("v1alpha conversion: %v", err)
-	}
-
-	if betaUtxo.Id.Id() != alphaUtxo.Id.Id() {
-		t.Errorf(
-			"tx id differs: v1beta %x, v1alpha %x",
-			betaUtxo.Id.Id(), alphaUtxo.Id.Id(),
-		)
-	}
-	if betaUtxo.Id.Index() != alphaUtxo.Id.Index() {
-		t.Errorf(
-			"index differs: v1beta %d, v1alpha %d",
-			betaUtxo.Id.Index(), alphaUtxo.Id.Index(),
-		)
-	}
-	if betaUtxo.Output.Amount().Cmp(alphaUtxo.Output.Amount()) != 0 {
-		t.Errorf(
-			"amount differs: v1beta %s, v1alpha %s",
-			betaUtxo.Output.Amount(), alphaUtxo.Output.Amount(),
-		)
-	}
-	if got := betaUtxo.Output.Amount().Uint64(); got != 1_500_000 {
-		t.Errorf("amount = %d, want 1500000", got)
+	for version, convert := range converted {
+		utxo, err := convert()
+		if err != nil {
+			t.Fatalf("%s conversion: %v", version, err)
+		}
+		if !bytes.Equal(utxo.Id.Id().Bytes(), hash) || utxo.Id.Index() != 3 {
+			t.Errorf("%s reference = %x#%d, want %x#3", version, utxo.Id.Id(), utxo.Id.Index(), hash)
+		}
+		if got := utxo.Output.Amount().Uint64(); got != 1_500_000 {
+			t.Errorf("%s amount = %d, want 1500000", version, got)
+		}
 	}
 }
 
 // TestProtoPackagesRemainWireCompatible is the guard behind the transcode
-// approach: every message Apollo reprojects from v1alpha onto v1beta must
+// approach: every message Apollo reprojects from v1beta or v1alpha onto v1 must
 // assign the same field numbers, names and kinds in both proto packages. If a
 // future codegen release diverges, this fails here rather than silently
 // dropping data at runtime.
 //
-// Only the four responses that are actually reprojected are listed. UTxO
-// responses are deliberately absent because they are converted per version
-// instead; TestUtxoValueSchemasDifferBetweenVersions records why.
+// Only the responses that are actually reprojected are listed. UTxO responses
+// are deliberately absent because they are converted per version instead;
+// TestUtxoValueSchemasDifferBetweenVersions records why.
 func TestProtoPackagesRemainWireCompatible(t *testing.T) {
 	pairs := []struct {
 		name  string
-		alpha proto.Message
-		beta  proto.Message
+		older proto.Message
+		v1    proto.Message
 	}{
-		{
-			"ReadParamsResponse",
-			&alphaquery.ReadParamsResponse{},
-			&query.ReadParamsResponse{},
-		},
-		{
-			"ReadTipResponse",
-			&alphasync.ReadTipResponse{},
-			&syncpb.ReadTipResponse{},
-		},
-		{
-			"SubmitTxResponse",
-			&alphasubmit.SubmitTxResponse{},
-			&submit.SubmitTxResponse{},
-		},
-		{
-			"EvalTxResponse",
-			&alphasubmit.EvalTxResponse{},
-			&submit.EvalTxResponse{},
-		},
+		{"v1beta/ReadParamsResponse", &betaquery.ReadParamsResponse{}, &query.ReadParamsResponse{}},
+		{"v1beta/ReadGenesisResponse", &betaquery.ReadGenesisResponse{}, &query.ReadGenesisResponse{}},
+		{"v1beta/ReadEraSummaryResponse", &betaquery.ReadEraSummaryResponse{}, &query.ReadEraSummaryResponse{}},
+		{"v1beta/ReadTipResponse", &betasync.ReadTipResponse{}, &syncpb.ReadTipResponse{}},
+		{"v1beta/SubmitTxResponse", &betasubmit.SubmitTxResponse{}, &submit.SubmitTxResponse{}},
+		{"v1beta/EvalTxResponse", &betasubmit.EvalTxResponse{}, &submit.EvalTxResponse{}},
+		{"v1alpha/ReadParamsResponse", &alphaquery.ReadParamsResponse{}, &query.ReadParamsResponse{}},
+		{"v1alpha/ReadGenesisResponse", &alphaquery.ReadGenesisResponse{}, &query.ReadGenesisResponse{}},
+		{"v1alpha/ReadEraSummaryResponse", &alphaquery.ReadEraSummaryResponse{}, &query.ReadEraSummaryResponse{}},
+		{"v1alpha/ReadTipResponse", &alphasync.ReadTipResponse{}, &syncpb.ReadTipResponse{}},
+		{"v1alpha/SubmitTxResponse", &alphasubmit.SubmitTxResponse{}, &submit.SubmitTxResponse{}},
+		{"v1alpha/EvalTxResponse", &alphasubmit.EvalTxResponse{}, &submit.EvalTxResponse{}},
 	}
 	for _, p := range pairs {
 		t.Run(p.name, func(t *testing.T) {
 			assertFieldsCompatible(
 				t,
-				p.alpha.ProtoReflect().Descriptor(),
-				p.beta.ProtoReflect().Descriptor(),
+				p.older.ProtoReflect().Descriptor(),
+				p.v1.ProtoReflect().Descriptor(),
 				map[string]struct{}{},
 			)
 		})
 	}
 }
 
-// assertFieldsCompatible checks that every field of the v1alpha message exists
-// in the v1beta message with the same number, name and kind. v1beta may add
-// fields; it may not renumber, rename or retype the ones v1alpha already has.
+// assertFieldsCompatible checks that every field of the older message exists
+// in the newer message with the same number, name and kind. The newer version
+// may add fields; it may not renumber, rename or retype existing ones.
 //
 // visited breaks cycles: protobuf messages may be recursive or mutually
 // recursive, so descending unconditionally does not terminate.
 func assertFieldsCompatible(
 	t *testing.T,
-	alpha, beta protoreflect.MessageDescriptor,
+	older, newer protoreflect.MessageDescriptor,
 	visited map[string]struct{},
 ) {
 	t.Helper()
-	key := string(alpha.FullName()) + "|" + string(beta.FullName())
+	key := string(older.FullName()) + "|" + string(newer.FullName())
 	if _, seen := visited[key]; seen {
 		return
 	}
 	visited[key] = struct{}{}
 
-	alphaFields := alpha.Fields()
-	betaFields := beta.Fields()
-	for i := range alphaFields.Len() {
-		af := alphaFields.Get(i)
-		bf := betaFields.ByNumber(af.Number())
-		if bf == nil {
+	olderFields := older.Fields()
+	newerFields := newer.Fields()
+	for i := range olderFields.Len() {
+		oldField := olderFields.Get(i)
+		newField := newerFields.ByNumber(oldField.Number())
+		if newField == nil {
 			t.Errorf(
-				"%s: field %s (number %d) is absent from the v1beta message",
-				alpha.FullName(), af.Name(), af.Number(),
+				"%s: field %s (number %d) is absent from the newer message",
+				older.FullName(), oldField.Name(), oldField.Number(),
 			)
 			continue
 		}
-		if af.Name() != bf.Name() {
+		if oldField.Name() != newField.Name() {
 			t.Errorf(
-				"%s: field number %d is %s in v1alpha but %s in v1beta",
-				alpha.FullName(), af.Number(), af.Name(), bf.Name(),
+				"%s: field number %d is %s in the older message but %s in the newer one",
+				older.FullName(), oldField.Number(), oldField.Name(), newField.Name(),
 			)
 		}
-		if af.Kind() != bf.Kind() {
+		if oldField.Kind() != newField.Kind() {
 			t.Errorf(
 				"%s: field %s changed kind from %s to %s",
-				alpha.FullName(), af.Name(), af.Kind(), bf.Kind(),
+				older.FullName(), oldField.Name(), oldField.Kind(), newField.Kind(),
 			)
 		}
-		if af.Cardinality() != bf.Cardinality() {
+		if oldField.Cardinality() != newField.Cardinality() {
 			t.Errorf(
 				"%s: field %s changed cardinality from %s to %s",
-				alpha.FullName(), af.Name(), af.Cardinality(), bf.Cardinality(),
+				older.FullName(), oldField.Name(), oldField.Cardinality(), newField.Cardinality(),
 			)
 		}
-		if af.Kind() == protoreflect.MessageKind && !af.IsMap() {
-			assertFieldsCompatible(t, af.Message(), bf.Message(), visited)
+		if oldField.Kind() == protoreflect.MessageKind && !oldField.IsMap() {
+			assertFieldsCompatible(t, oldField.Message(), newField.Message(), visited)
 		}
+	}
+}
+
+// TestV1RequestsCarryConfiguredHeaders covers the v1 client, which Apollo
+// builds itself rather than through go-sdk: hosted endpoints authenticate
+// with a header such as an API key, so a v1 request without it would fail.
+func TestV1RequestsCarryConfiguredHeaders(t *testing.T) {
+	var (
+		mu  sync.Mutex
+		got []string
+	)
+	router := &versionRouter{serve: "utxorpc.v1."}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		got = append(got, req.Header.Get("dmtr-api-key"))
+		mu.Unlock()
+		router.ServeHTTP(w, req)
+	}))
+	protocols := new(http.Protocols)
+	protocols.SetUnencryptedHTTP2(true)
+	srv.Config.Protocols = protocols
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	headers := map[string]string{"dmtr-api-key": "secret"}
+	cc := NewUtxoRpcChainContext(srv.URL, 1, headers)
+	// The context copies the headers, so a later change by the caller does
+	// not alter requests already configured.
+	headers["dmtr-api-key"] = "changed"
+	if _, err := cc.TipContext(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertAttempts(t, router.recorded(), "utxorpc.v1.")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != "secret" {
+		t.Fatalf("dmtr-api-key headers = %q, want [secret]", got)
 	}
 }
