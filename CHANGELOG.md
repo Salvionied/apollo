@@ -112,6 +112,11 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   each read was a separate request (for Ogmios, over a new WebSocket
   connection). Failed requests and responses that do not decode are not
   cached.
+- `backend/blockfrost` reads `system_start` from `/genesis` into
+  `GenesisParameters.SystemStart`. Since `v2` it left the field at zero,
+  breaking local transaction evaluation (`localeval`) without an explicit slot
+  configuration on networks other than well-known ones. Missing or invalid
+  values are now rejected.
 - `backend/ogmios` rejects a genesis slot length that is missing, not
   positive, or not a whole number of seconds, matching `backend/utxorpc`. It
   previously truncated sub-second lengths and accepted zero or negative ones.

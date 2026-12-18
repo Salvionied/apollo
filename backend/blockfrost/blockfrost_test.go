@@ -834,6 +834,88 @@ func TestAddressUTxODecodesOutputIndexAboveUint32(t *testing.T) {
 	}
 }
 
+// bfGenesisBody returns a /genesis response as specified by Blockfrost's
+// OpenAPI schema, with the `system_start` field present in the response if the
+// `systemStart` variable is not empty.
+func bfGenesisBody(systemStart string) string {
+	fields := []string{
+		`"active_slots_coefficient":0.05`,
+		`"update_quorum":5`,
+		`"max_lovelace_supply":"45000000000000000"`,
+		`"network_magic":42`,
+		`"epoch_length":432000`,
+		`"slots_per_kes_period":129600`,
+		`"slot_length":1`,
+		`"max_kes_evolutions":62`,
+		`"security_param":2160`,
+	}
+	if systemStart != "" {
+		fields = append(fields, `"system_start":`+systemStart)
+	}
+	return "{" + strings.Join(fields, ",") + "}"
+}
+
+// serveBfGenesis serves a `/genesis` test fixture using an [*httptest.Server].
+func serveBfGenesis(t *testing.T, body string) *BlockFrostChainContext {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/genesis" {
+			t.Errorf("unexpected path %q; want /genesis", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(server.Close)
+	return NewBlockFrostChainContext(server.URL, 0, "")
+}
+
+// TestGenesisParamsReadsSystemStart guards against the regression introduced
+// by v2 which silently discarded the `system_start` field.
+func TestGenesisParamsReadsSystemStart(t *testing.T) {
+	ctx := serveBfGenesis(t, bfGenesisBody("1796079600"))
+
+	gp, err := ctx.GenesisParams()
+	if err != nil {
+		t.Fatalf("GenesisParams() error = %v", err)
+	}
+	want := backend.GenesisParameters{
+		ActiveSlotsCoefficient: 0.05,
+		UpdateQuorum:           5,
+		MaxLovelaceSupply:      "45000000000000000",
+		NetworkMagic:           42,
+		EpochLength:            432000,
+		SystemStart:            1796079600,
+		SlotsPerKesPeriod:      129600,
+		SlotLength:             1,
+		MaxKesEvolutions:       62,
+		SecurityParam:          2160,
+	}
+	if gp != want {
+		t.Fatalf("GenesisParams() = %+v, want %+v", gp, want)
+	}
+}
+
+func TestGenesisParamsRejectsInvalidSystemStart(t *testing.T) {
+	for name, systemStart := range map[string]string{
+		"missing":    "",
+		"null":       "null",
+		"zero":       "0",
+		"negative":   "-1",
+		"fractional": "1506203091.5",
+		"string":     `"1506203091"`,
+		"overflow":   "9223372036854775808",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := serveBfGenesis(t, bfGenesisBody(systemStart))
+			gp, err := ctx.GenesisParams()
+			if err == nil {
+				t.Fatalf("GenesisParams() = %+v, want an error", gp)
+			}
+		})
+	}
+}
+
 // TestProtocolParamsParsesRefScriptCostPerByte verifies that the BlockFrost
 // min_fee_ref_script_cost_per_byte field is parsed into MinFeeRefScriptCostPerByte
 // and surfaced via RefScriptFeePerByte(), so the Conway reference-script fee is
