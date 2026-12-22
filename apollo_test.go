@@ -205,6 +205,40 @@ func TestAddInput(t *testing.T) {
 	}
 }
 
+func TestAddInputIgnoresDuplicates(t *testing.T) {
+	a := New(setupFixedContext())
+
+	utxo := makeTestUtxo(t, common.Blake2b256{1}, 0, 5_000_000)
+	a = a.AddInput(utxo).AddInput(utxo)
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+
+	if len(a.preselectedUtxos) != 1 {
+		t.Errorf("expected 1 preselected utxo, got %d", len(a.preselectedUtxos))
+	}
+}
+
+func TestAddInputKeepsDistinctOutputs(t *testing.T) {
+	a := New(setupFixedContext())
+
+	// Two outputs of the same transaction, and one separate UTxO
+	a = a.AddInput(
+		makeTestUtxo(t, common.Blake2b256{1}, 0, 5_000_000),
+	).AddInput(
+		makeTestUtxo(t, common.Blake2b256{1}, 1, 5_000_000),
+	).AddInput(
+		makeTestUtxo(t, common.Blake2b256{2}, 0, 5_000_000),
+	)
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+
+	if len(a.preselectedUtxos) != 3 {
+		t.Fatalf("got %d inputs, want 3", len(a.preselectedUtxos))
+	}
+}
+
 func TestAddInputRejectsTypedNilOutput(t *testing.T) {
 	a := New(setupFixedContext())
 	valid := makeTestUtxo(t, common.Blake2b256{1}, 0, 5_000_000)
@@ -263,6 +297,26 @@ func TestAddReferenceInputNegativeIndex(t *testing.T) {
 	_, err := a.AddReferenceInput(hashHex, -1)
 	if err == nil {
 		t.Error("expected error for negative index")
+	}
+}
+
+func TestAddReferenceInputIgnoresDuplicates(t *testing.T) {
+	cc := setupFixedContext()
+	a := New(cc)
+
+	hashHex := "aabb000000000000000000000000000000000000000000000000000000000000"
+	a, err := a.AddReferenceInput(hashHex, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a, err = a.AddReferenceInput(hashHex, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(a.referenceInputs) != 1 {
+		t.Errorf("expected 1 reference input, got %d", len(a.referenceInputs))
 	}
 }
 
@@ -521,6 +575,103 @@ func TestCollectFrom(t *testing.T) {
 	}
 	if len(a.redeemers) != 1 {
 		t.Errorf("expected 1 redeemer, got %d", len(a.redeemers))
+	}
+}
+
+func TestCollectFromAddsInputOnce(t *testing.T) {
+	utxo := makeTestUtxo(t, common.Blake2b256{1}, 0, 5_000_000)
+	redeemer := common.Datum{Data: plutigoData.NewInteger(big.NewInt(42))}
+	exUnits := common.ExUnits{Memory: 1000, Steps: 2000}
+
+	collect := func(a *Apollo) { a.CollectFrom(utxo, redeemer, exUnits) }
+	addInput := func(a *Apollo) { a.AddInput(utxo) }
+
+	for _, tt := range []struct {
+		name  string
+		calls []func(*Apollo)
+	}{
+		// Second call must be no-op
+		{"CollectFrom twice", []func(*Apollo){collect, collect}},
+		// Second call must add redeemer, but not duplicate input
+		{"AddInput then CollectFrom", []func(*Apollo){addInput, collect}},
+		// Second call must be no-op, and not overwrite redeemer
+		{"CollectFrom then AddInput", []func(*Apollo){collect, addInput}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := New(setupFixedContext())
+
+			for _, call := range tt.calls {
+				call(a)
+			}
+			if a.err != nil {
+				t.Fatal(a.err)
+			}
+
+			if len(a.preselectedUtxos) != 1 {
+				t.Errorf("expected 1 preselected utxo, got %d", len(a.preselectedUtxos))
+			}
+
+			got, ok := a.redeemers[utxoRef(utxo)]
+			if !ok || len(a.redeemers) != 1 {
+				t.Fatalf("expected 1 redeemer for the input, got %v", a.redeemers)
+			}
+			if got.Tag != common.RedeemerTagSpend || got.ExUnits != exUnits || !sameDatum(got.Data, redeemer) {
+				t.Errorf("unexpected redeemer %+v", got)
+			}
+		})
+	}
+}
+
+func TestCollectFromAcceptsEqualRedeemer(t *testing.T) {
+	utxo := makeTestUtxo(t, common.Blake2b256{1}, 0, 10_000_000)
+	one := plutigoData.NewInteger(big.NewInt(1))
+	exUnits := common.ExUnits{}
+
+	for _, tt := range []struct {
+		name          string
+		first, second plutigoData.PlutusData
+	}{
+		{"no data", nil, nil},
+		{"different list encoding", plutigoData.NewListDefIndef(false, one), plutigoData.NewListDefIndef(true, one)},
+		{"pointer and value form", one, plutigoData.Integer{Inner: big.NewInt(1)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := New(setupFixedContext()).
+				CollectFrom(utxo, common.Datum{Data: tt.first}, exUnits).
+				CollectFrom(utxo, common.Datum{Data: tt.second}, exUnits)
+			if a.err != nil {
+				t.Fatalf("equal redeemers were rejected: %v", a.err)
+			}
+		})
+	}
+}
+
+func TestCollectFromRejectsConflictingRedeemer(t *testing.T) {
+	utxo := makeTestUtxo(t, common.Blake2b256{1}, 0, 10_000_000)
+	redeemer := common.Datum{Data: plutigoData.NewInteger(big.NewInt(42))}
+	exUnits := common.ExUnits{Memory: 1000, Steps: 2000}
+
+	for _, tt := range []struct {
+		name     string
+		redeemer common.Datum
+		exUnits  common.ExUnits
+	}{
+		{"different data", common.Datum{Data: plutigoData.NewInteger(big.NewInt(43))}, exUnits},
+		{"missing data", common.Datum{}, exUnits},
+		{"different execution units", redeemer, common.ExUnits{Memory: 1000, Steps: 2001}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newTestApollo(setupFixedContext()).
+				CollectFrom(utxo, redeemer, exUnits).
+				CollectFrom(utxo, tt.redeemer, tt.exUnits)
+			if a.err == nil || !strings.Contains(a.err.Error(), "conflicting redeemer") {
+				t.Fatalf("builder error = %v, want conflicting redeemer", a.err)
+			}
+
+			if got := a.redeemers[utxoRef(utxo)]; got.ExUnits != exUnits || got.Data.Data == nil {
+				t.Fatalf("first redeemer was replaced by %+v", got)
+			}
+		})
 	}
 }
 
@@ -1927,6 +2078,54 @@ func TestCompleteRejectsMissingCostModel(t *testing.T) {
 }
 
 // --- ConsumeUTxO ---
+
+// ConsumeUTxO has the semantic meaning of distributing one UTxO among multiple
+// payments. This cannot be done multiple times, so unlike in other methods we
+// expect this to error out.
+func TestConsumeUTxORejectsExistingInput(t *testing.T) {
+	utxo := makeTestUtxo(t, common.Blake2b256{1}, 0, 10_000_000)
+	payment, err := NewPayment(validTestAddrBech32, 3_000_000, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name string
+		// Steps to take before .ConsumeUTxO, leading to an error.
+		setup func(*Apollo) error
+	}{
+		{"ConsumeUTxO before ConsumeUTxO", func(a *Apollo) error {
+			_, err := a.ConsumeUTxO(utxo, payment)
+			return err
+		}},
+		{"AddInput before ConsumeUTxO", func(a *Apollo) error {
+			a.AddInput(utxo)
+			return a.err
+		}},
+		{"CollectFrom before ConsumeUTxO", func(a *Apollo) error {
+			a.CollectFrom(utxo, common.Datum{}, common.ExUnits{})
+			return a.err
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := newTestApollo(setupFixedContext()).SetWallet(NewExternalWallet(testAddress(t)))
+			if err := tt.setup(a); err != nil {
+				t.Fatal(err)
+			}
+
+			payments := len(a.payments)
+
+			_, err := a.ConsumeUTxO(utxo, payment)
+			if err == nil || !strings.Contains(err.Error(), "already an input") {
+				t.Fatalf("ConsumeUTxO() error = %v, want already an input", err)
+			}
+
+			if len(a.preselectedUtxos) != 1 || len(a.payments) != payments {
+				t.Fatalf("rejected call changed the builder: %d inputs, %d payments", len(a.preselectedUtxos), len(a.payments))
+			}
+		})
+	}
+}
 
 func TestConsumeUTxO(t *testing.T) {
 	cc := setupFixedContext()

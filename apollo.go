@@ -302,13 +302,16 @@ func (a *Apollo) AddLoadedUTxOs(utxos ...common.Utxo) *Apollo {
 	return a
 }
 
-// AddInput adds a specific UTxO as a transaction input.
+// AddInput adds a specific UTxO as a transaction input. Adding a UTxO that is
+// already an input has no effect.
 func (a *Apollo) AddInput(utxo common.Utxo) *Apollo {
 	if err := validateUtxo(utxo); err != nil {
 		a.setErrOnce(fmt.Errorf("input UTxO is invalid: %w", err))
 		return a
 	}
-	a.preselectedUtxos = append(a.preselectedUtxos, utxo)
+	if !a.hasInput(utxoRef(utxo)) {
+		a.preselectedUtxos = append(a.preselectedUtxos, utxo)
+	}
 	return a
 }
 
@@ -487,7 +490,8 @@ func (a *Apollo) AddDatum(datum *common.Datum) *Apollo {
 	return a
 }
 
-// AddReferenceInput adds a reference input to the transaction.
+// AddReferenceInput adds a reference input to the transaction. Adding a
+// reference input that is already present has no effect.
 func (a *Apollo) AddReferenceInput(txHash string, index int) (*Apollo, error) {
 	hashBytes, err := hex.DecodeString(txHash)
 	if err != nil {
@@ -504,6 +508,11 @@ func (a *Apollo) AddReferenceInput(txHash string, index int) (*Apollo, error) {
 	input := shelley.ShelleyTransactionInput{
 		TxId:        hash,
 		OutputIndex: uint32(index),
+	}
+	for _, existing := range a.referenceInputs {
+		if existing.TxId == input.TxId && existing.OutputIndex == input.OutputIndex {
+			return a, nil
+		}
 	}
 	a.referenceInputs = append(a.referenceInputs, input)
 	return a, nil
@@ -589,7 +598,10 @@ func (a *Apollo) DisableExecutionUnitsEstimation() *Apollo {
 
 // --- Smart Contract Methods ---
 
-// CollectFrom adds a script UTxO as input with a spending redeemer.
+// CollectFrom adds a script UTxO as input with a spending redeemer. If the UTxO
+// is already an input, only the redeemer is attached. Repeating a call has no
+// effect, but giving the same UTxO a different redeemer or execution units is
+// an error, reported by Complete.
 func (a *Apollo) CollectFrom(utxo common.Utxo, redeemer common.Datum, exUnits common.ExUnits) *Apollo {
 	a.initState()
 	if err := validateUtxo(utxo); err != nil {
@@ -597,18 +609,31 @@ func (a *Apollo) CollectFrom(utxo common.Utxo, redeemer common.Datum, exUnits co
 		return a
 	}
 	a.isEstimateRequired = true
-	a.preselectedUtxos = append(a.preselectedUtxos, utxo)
 	ref := utxoRef(utxo)
+
+	if !a.hasInput(ref) {
+		a.preselectedUtxos = append(a.preselectedUtxos, utxo)
+	}
+
 	cloned, err := cloneDatumValue(redeemer)
 	if err != nil {
 		a.setErrOnce(err)
 		return a
 	}
+
+	if existingRedeemer, ok := a.redeemers[ref]; ok {
+		if !sameDatum(existingRedeemer.Data, cloned) || existingRedeemer.ExUnits != exUnits {
+			a.setErrOnce(fmt.Errorf("conflicting redeemer for script input %s", ref))
+		}
+		return a
+	}
+
 	a.redeemers[ref] = redeemerEntry{
 		Tag:     common.RedeemerTagSpend,
 		Data:    cloned,
 		ExUnits: exUnits,
 	}
+
 	return a
 }
 
@@ -723,11 +748,19 @@ func (a *Apollo) PayToAddressWithReferenceScript(addr common.Address, lovelace i
 
 // --- UTxO Consumption Methods ---
 
-// ConsumeUTxO adds a utxo as input, deducts payments, and returns remainder as change.
+// ConsumeUTxO adds a UTxO as input and allocates its value to the given
+// payments. Any remainder is sent back to the wallet address, *not* to the
+// change address. This UTxO is not considered to pay for transaction fees.
+//
+// It returns an error if the payments exceed the UTxO's value, or if the UTxO is
+// already an input, so cannot be spread among `payments`.
 func (a *Apollo) ConsumeUTxO(utxo common.Utxo, payments ...PaymentI) (*Apollo, error) {
 	utxoVal, err := a.utxoValue(utxo)
 	if err != nil {
 		return a, fmt.Errorf("failed to read UTxO value: %w", err)
+	}
+	if ref := utxoRef(utxo); a.hasInput(ref) {
+		return a, fmt.Errorf("UTxO %s is already an input", ref)
 	}
 	totalPayments := Value{}
 	for _, p := range payments {
@@ -1908,6 +1941,15 @@ func cloneDatumValue(datum common.Datum) (common.Datum, error) {
 		datum.SetCbor(raw)
 	}
 	return datum, nil
+}
+
+// sameDatum reports whether two datums hold the same Plutus data, regardless of
+// how either is encoded.
+func sameDatum(x, y common.Datum) bool {
+	if x.Data == nil || y.Data == nil {
+		return x.Data == nil && y.Data == nil
+	}
+	return x.Data.Equal(y.Data)
 }
 
 func cloneCBORValue(src, dst any) error {
@@ -4174,15 +4216,21 @@ func (a *Apollo) buildMintAsset() (*common.MultiAsset[common.MultiAssetTypeMint]
 	return &result, nil
 }
 
+// hasInput reports whether the caller already added the UTxO with the given
+// reference as an input.
+func (a *Apollo) hasInput(ref string) bool {
+	return slices.ContainsFunc(a.preselectedUtxos, func(utxo common.Utxo) bool {
+		return utxoRef(utxo) == ref
+	})
+}
+
 func (a *Apollo) isUsed(ref string) bool {
 	if a.usedUtxos[ref] {
 		return true
 	}
 	// Also check preselected
-	for _, utxo := range a.preselectedUtxos {
-		if utxoRef(utxo) == ref {
-			return true
-		}
+	if a.hasInput(ref) {
+		return true
 	}
 	for _, utxo := range a.collaterals {
 		// A collateral UTxO flagged for overlap is intentionally left available

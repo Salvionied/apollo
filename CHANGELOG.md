@@ -103,6 +103,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `AddInput`, `AddReferenceInput`, `CollectFrom` and `ConsumeUTxO` no longer
+  add an UTxO that was already added as a (reference) input a second time, as
+  this produced an invalid transaction.
+  `AddInput` and `AddReferenceInput` ignore the repeat. `CollectFrom` attaches
+  its redeemer to an existing input, and a second call with a different
+  redeemer or execution units makes `Complete` fail. `ConsumeUTxO` returns an
+  error if the UTxO was already added, as it cannot be consumed twice.
 - `PayToContract`, `PayToContractWithReferenceScript`, and `AddGuard` store a
   copy of the caller's datum. Changing that datum afterward leaves the stored
   payment and guard redeemer unchanged.
