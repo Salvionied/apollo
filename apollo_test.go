@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1447,6 +1448,69 @@ func TestAddRequiredSignerBothKeys(t *testing.T) {
 	a.AddRequiredSignerPaymentKey(addr).AddRequiredSignerStakeKey(addr)
 	if len(a.requiredSigners) != 2 {
 		t.Errorf("expected 2 required signers (payment+staking), got %d", len(a.requiredSigners))
+	}
+}
+
+func TestAddRequiredSignerIgnoresDuplicates(t *testing.T) {
+	cc := setupFixedContext()
+	a := New(cc)
+	addr := testAddress(t)
+
+	paymentKey, stakeKey := addr.PaymentKeyHash(), addr.StakeKeyHash()
+
+	a = a.
+		AddRequiredSigner(paymentKey).
+		AddRequiredSigner(stakeKey).
+		AddRequiredSigner(paymentKey).
+		AddRequiredSignerPaymentKey(addr).
+		AddRequiredSignerStakeKey(addr)
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+
+	if want := []common.Blake2b224{paymentKey, stakeKey}; !slices.Equal(a.requiredSigners, want) {
+		t.Errorf("required signers = %v, want %v", a.requiredSigners, want)
+	}
+}
+
+func TestAddRequiredSignerPaymentKeyIgnoresSharedKey(t *testing.T) {
+	cc := setupFixedContext()
+	a := New(cc)
+	addr := testAddress(t)
+
+	// Construct a second address with the same payment key as `addr`, but no
+	// stake key.
+	enterprise, err := common.NewAddressFromParts(
+		common.AddressTypeKeyNone, common.AddressNetworkTestnet, addr.PaymentKeyHash().Bytes(), nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a = a.
+		AddRequiredSignerPaymentKey(addr).
+		AddRequiredSignerPaymentKey(enterprise)
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+
+	if len(a.requiredSigners) != 1 {
+		t.Errorf("expected 1 required signer, got %d", len(a.requiredSigners))
+	}
+}
+
+func TestRepeatedRequiredSignerDoesNotRaiseWitnessCount(t *testing.T) {
+	cc := setupFixedContext()
+	a := New(cc)
+	signer := common.Blake2b224{0xaa}
+
+	a = a.AddRequiredSigner(signer)
+	want := a.estimatedWitnessCount(nil)
+
+	a.AddRequiredSigner(signer)
+
+	if got := a.estimatedWitnessCount(nil); got != want {
+		t.Errorf("estimated witnesses = %d, want %d", got, want)
 	}
 }
 

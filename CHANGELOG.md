@@ -114,6 +114,10 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   put the same UTxO into the coin-selection pool more than once, whether it was
   supplied repeatedly or found at an input address. This could cause `Complete`
   to fail due to trying to select the same UTxO twice.
+- `AddRequiredSigner`, `AddRequiredSignerPaymentKey`, and
+  `AddRequiredSignerStakeKey` ignore a key hash that is already a required
+  signer. The repeat produced an invalid Conway transaction, and raised the fee
+  for Dijkstra transactions.
 - `PayToContract`, `PayToContractWithReferenceScript`, and `AddGuard` store a
   copy of the caller's datum. Changing that datum afterward leaves the stored
   payment and guard redeemer unchanged.

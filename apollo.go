@@ -329,13 +329,18 @@ func (a *Apollo) AddInputAddress(addr common.Address) *Apollo {
 	return a
 }
 
-// AddRequiredSigner adds a required signer by key hash.
+// AddRequiredSigner adds a required signer by key hash. Adding a required
+// signer that is already present has no effect.
 func (a *Apollo) AddRequiredSigner(pkh common.Blake2b224) *Apollo {
-	a.requiredSigners = append(a.requiredSigners, pkh)
+	if !slices.Contains(a.requiredSigners, pkh) {
+		a.requiredSigners = append(a.requiredSigners, pkh)
+	}
 	return a
 }
 
-// AddRequiredSignerPaymentKey adds the payment key hash from an address as a required signer.
+// AddRequiredSignerPaymentKey adds the payment key hash from an address as a
+// required signer. Adding a required signer that is already present has no
+// effect.
 func (a *Apollo) AddRequiredSignerPaymentKey(addr common.Address) *Apollo {
 	switch addr.Type() {
 	case common.AddressTypeKeyKey,
@@ -350,15 +355,16 @@ func (a *Apollo) AddRequiredSignerPaymentKey(addr common.Address) *Apollo {
 		))
 		return a
 	}
-	a.requiredSigners = append(a.requiredSigners, addr.PaymentKeyHash())
-	return a
+	return a.AddRequiredSigner(addr.PaymentKeyHash())
 }
 
-// AddRequiredSignerStakeKey adds the staking key hash from an address as a required signer.
+// AddRequiredSignerStakeKey adds the staking key hash from an address as a
+// required signer. Adding a required signer that is already present has no
+// effect.
 func (a *Apollo) AddRequiredSignerStakeKey(addr common.Address) *Apollo {
 	skh := addr.StakeKeyHash()
 	if skh != (common.Blake2b224{}) {
-		a.requiredSigners = append(a.requiredSigners, skh)
+		a.AddRequiredSigner(skh)
 	}
 	return a
 }
