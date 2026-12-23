@@ -290,7 +290,8 @@ func (a *Apollo) AddPayment(payment PaymentI) *Apollo {
 	return a
 }
 
-// AddLoadedUTxOs adds UTxOs to the available pool for coin selection.
+// AddLoadedUTxOs adds UTxOs to the available pool for coin selection. UTxOs
+// already in the pool are skipped.
 func (a *Apollo) AddLoadedUTxOs(utxos ...common.Utxo) *Apollo {
 	for i, utxo := range utxos {
 		if err := validateUtxo(utxo); err != nil {
@@ -298,7 +299,7 @@ func (a *Apollo) AddLoadedUTxOs(utxos ...common.Utxo) *Apollo {
 			return a
 		}
 	}
-	a.utxos = append(a.utxos, utxos...)
+	a.addToPool(utxos)
 	return a
 }
 
@@ -315,9 +316,16 @@ func (a *Apollo) AddInput(utxo common.Utxo) *Apollo {
 	return a
 }
 
-// AddInputAddress adds an address whose UTxOs should be used for coin selection.
+// AddInputAddress adds an address whose UTxOs should be used for coin
+// selection. Adding an address that is already present has no effect.
 func (a *Apollo) AddInputAddress(addr common.Address) *Apollo {
-	a.inputAddresses = append(a.inputAddresses, addr)
+	encoded := addr.String()
+	filter := func(existing common.Address) bool {
+		return existing.String() == encoded
+	}
+	if !slices.ContainsFunc(a.inputAddresses, filter) {
+		a.inputAddresses = append(a.inputAddresses, addr)
+	}
 	return a
 }
 
@@ -2788,7 +2796,7 @@ func (a *Apollo) loadUtxos() error {
 		if err := validateUtxos(utxos); err != nil {
 			return fmt.Errorf("failed to load UTxOs for %s: %w", addr.String(), err)
 		}
-		a.utxos = append(a.utxos, utxos...)
+		a.addToPool(utxos)
 	}
 	// If no UTxOs loaded and wallet is set, load from wallet address
 	if len(a.utxos) == 0 && len(a.preselectedUtxos) == 0 && a.wallet != nil {
@@ -2799,9 +2807,28 @@ func (a *Apollo) loadUtxos() error {
 		if err := validateUtxos(utxos); err != nil {
 			return fmt.Errorf("failed to load wallet UTxOs: %w", err)
 		}
-		a.utxos = utxos
+		a.addToPool(utxos)
 	}
 	return nil
+}
+
+// addToPool adds UTxOs to the coin-selection pool, skipping those already in
+// it. Coin selectors count every pool entry as separate value, so a repeated
+// UTxO would let them select the same one twice.
+func (a *Apollo) addToPool(utxos []common.Utxo) {
+	seen := make(map[string]struct{}, len(a.utxos)+len(utxos))
+	for _, utxo := range a.utxos {
+		seen[utxoRef(utxo)] = struct{}{}
+	}
+
+	for _, utxo := range utxos {
+		ref := utxoRef(utxo)
+		if _, ok := seen[ref]; ok {
+			continue
+		}
+		seen[ref] = struct{}{}
+		a.utxos = append(a.utxos, utxo)
+	}
 }
 
 // buildOutputs returns the payment outputs, raised to the minimum UTxO, and

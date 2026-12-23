@@ -175,6 +175,109 @@ func TestAddLoadedUTxOs(t *testing.T) {
 	if len(a.utxos) != 1 {
 		t.Errorf("expected 1 utxo, got %d", len(a.utxos))
 	}
+
+	if got := utxoRef(a.utxos[0]); got != utxoRef(utxo) {
+		t.Errorf("unexpected utxos: %s", got)
+	}
+}
+
+func TestAddLoadedUTxOsIgnoresDuplicates(t *testing.T) {
+	a := New(setupFixedContext())
+	first := makeTestUtxo(t, common.Blake2b256{1}, 0, 5_000_000)
+	second := makeTestUtxo(t, common.Blake2b256{1}, 1, 5_000_000)
+
+	// Repeated within one call, and across calls
+	a = a.AddLoadedUTxOs(first, first).AddLoadedUTxOs(first, second)
+	if a.err != nil {
+		t.Fatal(a.err)
+	}
+
+	if len(a.utxos) != 2 {
+		t.Fatalf("expected 2 utxos, got %d", len(a.utxos))
+	}
+}
+
+func TestAddInputAddressIgnoresDuplicates(t *testing.T) {
+	a := New(setupFixedContext())
+	addr := testAddress(t)
+	other, err := common.NewAddressFromParts(
+		common.AddressTypeKeyNone, common.AddressNetworkTestnet, make([]byte, 28), nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a = a.AddInputAddress(addr).AddInputAddress(other).AddInputAddress(addr)
+	a, err = a.AddInputAddressFromBech32(addr.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(a.inputAddresses) != 2 {
+		t.Errorf("expected 2 input addresses, got %d", len(a.inputAddresses))
+	}
+}
+
+func TestLoadUtxosIgnoresDuplicates(t *testing.T) {
+	cc := setupFixedContext()
+	addr := testAddress(t)
+	addTestUtxo(cc, addr, 5_000_000, 1, 0)
+	addTestUtxo(cc, addr, 5_000_000, 2, 0)
+
+	// The first UTxO is both supplied by the caller and found at the address
+	a := New(cc).
+		AddLoadedUTxOs(makeTestUtxo(t, common.Blake2b256{1}, 0, 5_000_000)).
+		AddInputAddress(addr)
+
+	// Loading again, as a retried Complete does, must not add anything either
+	for range 2 {
+		if err := a.loadUtxos(); err != nil {
+			t.Fatal(err)
+		}
+
+		if len(a.utxos) != 2 {
+			t.Fatalf("expected 2 utxos, got %d", len(a.utxos))
+		}
+	}
+}
+
+// A payment that needs several UTxOs must not fail because the pool was given
+// the same ones more than once.
+// This functions as an end-to-end test for various deduplication parts in
+// builder methods which add to the coin pool.
+func TestCompleteWithRepeatedUtxoSources(t *testing.T) {
+	cc := setupFixedContext()
+	addr := testAddress(t)
+	for i := range byte(3) {
+		addTestUtxo(cc, addr, 10_000_000, i+1, 0)
+	}
+
+	// We'll later (try to) add all these a second time
+	utxos, err := cc.Utxos(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	payment, err := NewPayment(validTestAddrBech32, 15_000_000, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := newTestApollo(cc).
+		SetWallet(NewExternalWallet(addr)).
+		AddPayment(payment).
+		AddLoadedUTxOs(utxos...).
+		AddLoadedUTxOs(utxos...).
+		AddInputAddress(addr).
+		AddInputAddress(addr).
+		Complete()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := len(a.GetTx().Body.Inputs()); got != 2 {
+		t.Errorf("expected 2 inputs, got %d", got)
+	}
 }
 
 func TestAddLoadedUTxOsRejectsMalformedUTxOsAtomically(t *testing.T) {
