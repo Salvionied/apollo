@@ -103,6 +103,21 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `AddInput`, `AddReferenceInput`, `CollectFrom` and `ConsumeUTxO` no longer
+  add an UTxO that was already added as a (reference) input a second time, as
+  this produced an invalid transaction.
+  `AddInput` and `AddReferenceInput` ignore the repeat. `CollectFrom` attaches
+  its redeemer to an existing input, and a second call with a different
+  redeemer or execution units makes `Complete` fail. `ConsumeUTxO` returns an
+  error if the UTxO was already added, as it cannot be consumed twice.
+- `AddLoadedUTxOs`, `AddInputAddress`, and `AddInputAddressFromBech32` no longer
+  put the same UTxO into the coin-selection pool more than once, whether it was
+  supplied repeatedly or found at an input address. This could cause `Complete`
+  to fail due to trying to select the same UTxO twice.
+- `AddRequiredSigner`, `AddRequiredSignerPaymentKey`, and
+  `AddRequiredSignerStakeKey` ignore a key hash that is already a required
+  signer. The repeat produced an invalid Conway transaction, and raised the fee
+  for Dijkstra transactions.
 - `PayToContract`, `PayToContractWithReferenceScript`, and `AddGuard` store a
   copy of the caller's datum. Changing that datum afterward leaves the stored
   payment and guard redeemer unchanged.
