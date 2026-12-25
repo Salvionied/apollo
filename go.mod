@@ -6,7 +6,7 @@ require (
 	connectrpc.com/connect v1.21.1
 	github.com/SundaeSwap-finance/kugo v1.3.2
 	github.com/SundaeSwap-finance/ogmigo/v6 v6.2.2
-	github.com/blinklabs-io/bursa v0.21.1
+	github.com/blinklabs-io/bursa v0.31.0
 	github.com/blinklabs-io/gouroboros v0.225.4
 	github.com/blinklabs-io/ouroboros-mock v0.22.1
 	github.com/blinklabs-io/plutigo v0.13.2
