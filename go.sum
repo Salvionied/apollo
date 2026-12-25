@@ -19,8 +19,8 @@ github.com/blinklabs-io/gouroboros v0.227.3 h1:e6TfpZUlnm4FfDB0/PTWEne6NBx6RSmMB
 github.com/blinklabs-io/gouroboros v0.227.3/go.mod h1:ImglylxLwMNHsHVwGZNtU2wHQoWBBHAQp6+MLdeATWA=
 github.com/blinklabs-io/ouroboros-mock v0.22.1 h1:YUMF1SnFcd0qC0TBX7pB0lsyizNgQtGqUWXFG7JhkzI=
 github.com/blinklabs-io/ouroboros-mock v0.22.1/go.mod h1:wIZO4zBZejn2er5smfv3Ttx7Dhmj2Ioy7KDSjErV65I=
-github.com/blinklabs-io/plutigo v0.13.3 h1:HbwwthboFgEeZ+A7QiIEMZ9HA1HCK0veuK+eqgiSmpc=
-github.com/blinklabs-io/plutigo v0.13.3/go.mod h1:sp/s911Nfka3i+CFiX8H3qed7Bf7I2iDZ/0oWCQqeRs=
+github.com/blinklabs-io/plutigo v0.13.5 h1:9AonO9wxdpwcLUigoGhqN7edYztU8eUeDoHKqLHLZ1E=
+github.com/blinklabs-io/plutigo v0.13.5/go.mod h1:wIJM02m5JkC6csXayIcOX8dYgsRoR7WbqZ0pwVRAzuQ=
 github.com/btcsuite/btcd v0.20.1-beta/go.mod h1:wVuoA8VJLEcwgqHBwHmzLRazpKxTv13Px/pDuV7OomQ=
 github.com/btcsuite/btcd/btcec/v2 v2.5.1 h1:zDnj4h0PTlFz69xIhoGGXYkkkYxPgTv/AfjBxQQLlnE=
 github.com/btcsuite/btcd/btcec/v2 v2.5.1/go.mod h1:jCw+V1Y+1y1AruEuF21h2wkWXiPBlAPE78UJHxwqdDk=
