@@ -9,7 +9,7 @@ require (
 	github.com/blinklabs-io/bursa v0.31.0
 	github.com/blinklabs-io/gouroboros v0.227.3
 	github.com/blinklabs-io/ouroboros-mock v0.22.1
-	github.com/blinklabs-io/plutigo v0.13.3
+	github.com/blinklabs-io/plutigo v0.13.5
 	github.com/btcsuite/btcd/btcutil v1.2.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/utxorpc/go-codegen v0.19.2
