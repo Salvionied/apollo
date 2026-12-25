@@ -12,8 +12,8 @@ import (
 	"github.com/blinklabs-io/gouroboros/ledger/common"
 	"github.com/blinklabs-io/gouroboros/ledger/conway"
 	"github.com/blinklabs-io/plutigo/data"
-	cardano "github.com/utxorpc/go-codegen/utxorpc/v1beta/cardano"
-	submit "github.com/utxorpc/go-codegen/utxorpc/v1beta/submit"
+	cardano "github.com/utxorpc/go-codegen/utxorpc/v1/cardano"
+	submit "github.com/utxorpc/go-codegen/utxorpc/v1/submit"
 
 	"github.com/Salvionied/apollo/v2/backend"
 )
@@ -450,6 +450,7 @@ func TestEvalTxResponseToExpectedExUnitsStandardRedeemerPurposes(t *testing.T) {
 		{"reward", cardano.RedeemerPurpose_REDEEMER_PURPOSE_REWARD, common.RedeemerTagReward},
 		{"vote", cardano.RedeemerPurpose_REDEEMER_PURPOSE_VOTE, common.RedeemerTagVoting},
 		{"propose", cardano.RedeemerPurpose_REDEEMER_PURPOSE_PROPOSE, common.RedeemerTagProposing},
+		{"guarding", cardano.RedeemerPurpose_REDEEMER_PURPOSE_GUARDING, common.RedeemerTagGuarding},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -462,6 +463,23 @@ func TestEvalTxResponseToExpectedExUnitsStandardRedeemerPurposes(t *testing.T) {
 				t.Fatalf("expected %v key, got %#v", tc.tag, result)
 			}
 		})
+	}
+}
+
+// TestEvalTxResponseToExpectedExUnitsZeroBasedGuarding covers a server that
+// numbers purposes from zero: its guarding redeemer arrives as purpose 6,
+// which the standard numbering calls PROPOSE.
+func TestEvalTxResponseToExpectedExUnitsZeroBasedGuarding(t *testing.T) {
+	key := common.RedeemerKey{Tag: common.RedeemerTagGuarding, Index: 0}
+	result, err := evalTxResponseToExpectedExUnits(
+		evalResponse(redeemer(cardano.RedeemerPurpose_REDEEMER_PURPOSE_PROPOSE, 0)),
+		redeemerKeys(key),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result[key]; !ok || len(result) != 1 {
+		t.Fatalf("expected only %v, got %#v", key, result)
 	}
 }
 

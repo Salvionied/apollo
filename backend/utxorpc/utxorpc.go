@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -17,22 +18,28 @@ import (
 
 	"connectrpc.com/connect"
 	"github.com/blinklabs-io/gouroboros/cbor"
+	"github.com/blinklabs-io/gouroboros/ledger"
 	"github.com/blinklabs-io/gouroboros/ledger/babbage"
 	"github.com/blinklabs-io/gouroboros/ledger/common"
 	"github.com/blinklabs-io/gouroboros/ledger/conway"
+	"github.com/blinklabs-io/gouroboros/ledger/dijkstra"
 	"github.com/blinklabs-io/gouroboros/ledger/shelley"
+	cardano "github.com/utxorpc/go-codegen/utxorpc/v1/cardano"
+	query "github.com/utxorpc/go-codegen/utxorpc/v1/query"
+	submit "github.com/utxorpc/go-codegen/utxorpc/v1/submit"
+	syncpb "github.com/utxorpc/go-codegen/utxorpc/v1/sync"
 	alphacardano "github.com/utxorpc/go-codegen/utxorpc/v1alpha/cardano"
 	alphaquery "github.com/utxorpc/go-codegen/utxorpc/v1alpha/query"
-	"github.com/utxorpc/go-codegen/utxorpc/v1alpha/query/queryconnect"
+	alphaqueryconnect "github.com/utxorpc/go-codegen/utxorpc/v1alpha/query/queryconnect"
 	alphasubmit "github.com/utxorpc/go-codegen/utxorpc/v1alpha/submit"
-	"github.com/utxorpc/go-codegen/utxorpc/v1alpha/submit/submitconnect"
+	alphasubmitconnect "github.com/utxorpc/go-codegen/utxorpc/v1alpha/submit/submitconnect"
 	alphasync "github.com/utxorpc/go-codegen/utxorpc/v1alpha/sync"
-	"github.com/utxorpc/go-codegen/utxorpc/v1alpha/sync/syncconnect"
-	"github.com/utxorpc/go-codegen/utxorpc/v1alpha/watch/watchconnect"
-	cardano "github.com/utxorpc/go-codegen/utxorpc/v1beta/cardano"
-	query "github.com/utxorpc/go-codegen/utxorpc/v1beta/query"
-	submit "github.com/utxorpc/go-codegen/utxorpc/v1beta/submit"
-	syncpb "github.com/utxorpc/go-codegen/utxorpc/v1beta/sync"
+	alphasyncconnect "github.com/utxorpc/go-codegen/utxorpc/v1alpha/sync/syncconnect"
+	alphawatchconnect "github.com/utxorpc/go-codegen/utxorpc/v1alpha/watch/watchconnect"
+	betacardano "github.com/utxorpc/go-codegen/utxorpc/v1beta/cardano"
+	betaquery "github.com/utxorpc/go-codegen/utxorpc/v1beta/query"
+	betasubmit "github.com/utxorpc/go-codegen/utxorpc/v1beta/submit"
+	betasync "github.com/utxorpc/go-codegen/utxorpc/v1beta/sync"
 	sdk "github.com/utxorpc/go-sdk"
 	alphasdk "github.com/utxorpc/go-sdk/v1alpha"
 
@@ -42,12 +49,14 @@ import (
 
 // UtxoRpcChainContext implements backend.ChainContext using the UTxO RPC protocol.
 //
-// Requests are made against utxorpc.v1beta. If a server reports that service
-// unimplemented, the context falls back to utxorpc.v1alpha and remembers the
-// choice, so servers that expose only the older services keep working without
-// any configuration. Dolos serves both on the same port.
+// Requests are made against utxorpc.v1, the only version that carries the
+// Dijkstra fields. If a server reports that service unimplemented, the context
+// falls back to utxorpc.v1beta and then utxorpc.v1alpha and remembers the
+// version that answered, so servers that expose only the older services keep
+// working without any configuration.
 type UtxoRpcChainContext struct {
-	client      *sdk.UtxorpcClient
+	v1Client    *v1Client
+	betaClient  *sdk.UtxorpcClient
 	alphaClient *alphasdk.UtxorpcClient
 	networkId   uint8
 
@@ -87,7 +96,11 @@ func (e *EvaluationError) Error() string {
 }
 
 // NewUtxoRpcChainContext creates a new UTxO RPC chain context.
+//
+// The headers are copied, so changing the map afterwards does not alter the
+// requests.
 func NewUtxoRpcChainContext(baseUrl string, networkId uint8, headers map[string]string) *UtxoRpcChainContext {
+	headers = maps.Clone(headers)
 	opts := []sdk.ClientOption{
 		sdk.WithBaseUrl(baseUrl),
 		sdk.WithConnectOptions(connect.WithReadMaxBytes(maxRpcResponseBytes)),
@@ -97,9 +110,9 @@ func NewUtxoRpcChainContext(baseUrl string, networkId uint8, headers map[string]
 	}
 	baseClient := sdk.NewClient(opts...)
 	opts = append(opts, sdk.WithHttpClient(&boundedResponseClient{client: baseClient.HTTPClient()}))
-	client := sdk.NewClient(opts...)
-	// Both clients are built up front because neither constructor performs
-	// network I/O; only the one that ends up negotiated is ever used.
+	betaClient := sdk.NewClient(opts...)
+	// Every version's client is built up front because no constructor
+	// performs network I/O; only the one that ends up negotiated is used.
 	alphaOpts := []alphasdk.ClientOption{
 		alphasdk.WithBaseUrl(baseUrl),
 	}
@@ -110,12 +123,13 @@ func NewUtxoRpcChainContext(baseUrl string, networkId uint8, headers map[string]
 	alphaOpts = append(alphaOpts, alphasdk.WithHttpClient(&boundedResponseClient{client: baseAlphaClient.HTTPClient()}))
 	alphaClient := alphasdk.NewClient(alphaOpts...)
 	alphaConnectOpts := []connect.ClientOption{connect.WithGRPC(), connect.WithReadMaxBytes(maxRpcResponseBytes)}
-	alphaClient.Query = queryconnect.NewQueryServiceClient(alphaClient.HTTPClient(), baseUrl, alphaConnectOpts...)
-	alphaClient.Submit = submitconnect.NewSubmitServiceClient(alphaClient.HTTPClient(), baseUrl, alphaConnectOpts...)
-	alphaClient.Sync = syncconnect.NewSyncServiceClient(alphaClient.HTTPClient(), baseUrl, alphaConnectOpts...)
-	alphaClient.Watch = watchconnect.NewWatchServiceClient(alphaClient.HTTPClient(), baseUrl, alphaConnectOpts...)
+	alphaClient.Query = alphaqueryconnect.NewQueryServiceClient(alphaClient.HTTPClient(), baseUrl, alphaConnectOpts...)
+	alphaClient.Submit = alphasubmitconnect.NewSubmitServiceClient(alphaClient.HTTPClient(), baseUrl, alphaConnectOpts...)
+	alphaClient.Sync = alphasyncconnect.NewSyncServiceClient(alphaClient.HTTPClient(), baseUrl, alphaConnectOpts...)
+	alphaClient.Watch = alphawatchconnect.NewWatchServiceClient(alphaClient.HTTPClient(), baseUrl, alphaConnectOpts...)
 	return &UtxoRpcChainContext{
-		client:      client,
+		v1Client:    newV1Client(betaClient.HTTPClient(), baseUrl, headers),
+		betaClient:  betaClient,
 		alphaClient: alphaClient,
 		networkId:   networkId,
 	}
@@ -260,23 +274,34 @@ func (u *UtxoRpcChainContext) ProtocolParamsContext(ctx context.Context) (backen
 
 func (u *UtxoRpcChainContext) fetchProtocolParams(ctx context.Context) (backend.ProtocolParameters, error) {
 	msg, err := callWithVersionFallback(ctx, u,
-		func(ctx context.Context) (*query.ReadParamsResponse, error) {
-			req := connect.NewRequest(&query.ReadParamsRequest{})
-			u.client.AddHeadersToRequest(req)
-			resp, err := u.client.ReadParamsWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return resp.Msg, nil
-		},
-		func(ctx context.Context) (*query.ReadParamsResponse, error) {
-			req := connect.NewRequest(&alphaquery.ReadParamsRequest{})
-			u.alphaClient.AddHeadersToRequest(req)
-			resp, err := u.alphaClient.ReadParamsWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return transcodeTo(resp.Msg, &query.ReadParamsResponse{})
+		versionCalls[*query.ReadParamsResponse]{
+			v1: func(ctx context.Context) (*query.ReadParamsResponse, error) {
+				req := connect.NewRequest(&query.ReadParamsRequest{})
+				u.v1Client.addHeaders(req)
+				resp, err := u.v1Client.query.ReadParams(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return resp.Msg, nil
+			},
+			beta: func(ctx context.Context) (*query.ReadParamsResponse, error) {
+				req := connect.NewRequest(&betaquery.ReadParamsRequest{})
+				u.betaClient.AddHeadersToRequest(req)
+				resp, err := u.betaClient.ReadParamsWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &query.ReadParamsResponse{})
+			},
+			alpha: func(ctx context.Context) (*query.ReadParamsResponse, error) {
+				req := connect.NewRequest(&alphaquery.ReadParamsRequest{})
+				u.alphaClient.AddHeadersToRequest(req)
+				resp, err := u.alphaClient.ReadParamsWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &query.ReadParamsResponse{})
+			},
 		},
 	)
 	if err != nil {
@@ -354,6 +379,9 @@ func (u *UtxoRpcChainContext) fetchProtocolParams(ctx context.Context) (backend.
 	// Conway reference-script base price (lovelace per byte for the first tier),
 	// exposed as a rational number.
 	setReferenceScriptFeePrice(&pp, params.GetMinFeeScriptRefCostPerByte())
+	if err := setReferenceScriptLimits(&pp, params); err != nil {
+		return backend.ProtocolParameters{}, err
+	}
 
 	pp.CostModels = costModelsFromRpc(params.GetCostModels())
 
@@ -400,6 +428,47 @@ func setReferenceScriptFeePrice(pp *backend.ProtocolParameters, price *cardano.R
 	pp.MinFeeRefScriptCostPerByte, _ = rational.Float64()
 }
 
+// setReferenceScriptLimits copies the Dijkstra reference-script tier stride
+// and multiplier and the per-transaction size limit, which only utxorpc.v1
+// reports. A Conway-era server leaves them unset, and Apollo keeps Conway's
+// fixed tiers. The stride and multiplier are used only as a pair, so a server
+// that reports one without the other is rejected rather than half-applied.
+func setReferenceScriptLimits(pp *backend.ProtocolParameters, params *cardano.PParams) error {
+	if params.MaxRefScriptSizePerTx != nil {
+		size, err := backendutil.BoundedIntFromUint64(params.GetMaxRefScriptSizePerTx(), "max reference script size per tx")
+		if err != nil {
+			return err
+		}
+		pp.MaximumReferenceScriptsSize = size
+	}
+	stride, multiplier := params.RefScriptCostStride, params.GetRefScriptCostMultiplier()
+	if stride == nil && multiplier == nil {
+		return nil
+	}
+	if stride == nil || multiplier == nil {
+		return errors.New("reference script cost stride and multiplier must be reported together")
+	}
+	if *stride == 0 {
+		return errors.New("invalid reference script cost stride 0")
+	}
+	strideInt, err := backendutil.BoundedIntFromUint64(*stride, "reference script cost stride")
+	if err != nil {
+		return err
+	}
+	if multiplier.GetNumerator() <= 0 || multiplier.GetDenominator() == 0 {
+		return fmt.Errorf(
+			"invalid reference script cost multiplier %d/%d",
+			multiplier.GetNumerator(), multiplier.GetDenominator(),
+		)
+	}
+	pp.MinFeeReferenceScriptsRange = strideInt
+	pp.MinFeeReferenceScriptsMultiplierRational = new(big.Rat).SetFrac(
+		big.NewInt(int64(multiplier.GetNumerator())),
+		new(big.Int).SetUint64(uint64(multiplier.GetDenominator())),
+	)
+	return nil
+}
+
 // costModelsFromRpc translates UTxO RPC cost models to the canonical names
 // expected by ComputeScriptDataHash.
 func costModelsFromRpc(cm *cardano.CostModels) map[string][]int64 {
@@ -427,10 +496,10 @@ func (u *UtxoRpcChainContext) GenesisParams() (backend.GenesisParameters, error)
 }
 
 // GenesisParamsContext reads the chain's genesis configuration with
-// ReadGenesis. A server that implements ReadGenesis in neither utxorpc.v1beta
-// nor utxorpc.v1alpha yields an error matching backend.ErrUnsupported.
+// ReadGenesis. A server that implements ReadGenesis in none of utxorpc.v1,
+// v1beta and v1alpha yields an error matching backend.ErrUnsupported.
 // ReadGenesis is newer than the other queries, so a server may serve it in a
-// different version from the one negotiated for them; both are tried.
+// different version from the one negotiated for them; all are tried.
 func (u *UtxoRpcChainContext) GenesisParamsContext(ctx context.Context) (backend.GenesisParameters, error) {
 	u.cacheMu.Lock()
 	if u.cachedGenesis != nil && time.Since(u.genesisCacheAt) < cacheExpiry {
@@ -441,23 +510,34 @@ func (u *UtxoRpcChainContext) GenesisParamsContext(ctx context.Context) (backend
 	u.cacheMu.Unlock()
 
 	msg, err := callEitherVersion(ctx, u,
-		func(ctx context.Context) (*query.ReadGenesisResponse, error) {
-			req := connect.NewRequest(&query.ReadGenesisRequest{})
-			u.client.AddHeadersToRequest(req)
-			resp, err := u.client.ReadGenesisWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return resp.Msg, nil
-		},
-		func(ctx context.Context) (*query.ReadGenesisResponse, error) {
-			req := connect.NewRequest(&alphaquery.ReadGenesisRequest{})
-			u.alphaClient.AddHeadersToRequest(req)
-			resp, err := u.alphaClient.ReadGenesisWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return transcodeTo(resp.Msg, &query.ReadGenesisResponse{})
+		versionCalls[*query.ReadGenesisResponse]{
+			v1: func(ctx context.Context) (*query.ReadGenesisResponse, error) {
+				req := connect.NewRequest(&query.ReadGenesisRequest{})
+				u.v1Client.addHeaders(req)
+				resp, err := u.v1Client.query.ReadGenesis(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return resp.Msg, nil
+			},
+			beta: func(ctx context.Context) (*query.ReadGenesisResponse, error) {
+				req := connect.NewRequest(&betaquery.ReadGenesisRequest{})
+				u.betaClient.AddHeadersToRequest(req)
+				resp, err := u.betaClient.ReadGenesisWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &query.ReadGenesisResponse{})
+			},
+			alpha: func(ctx context.Context) (*query.ReadGenesisResponse, error) {
+				req := connect.NewRequest(&alphaquery.ReadGenesisRequest{})
+				u.alphaClient.AddHeadersToRequest(req)
+				resp, err := u.alphaClient.ReadGenesisWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &query.ReadGenesisResponse{})
+			},
 		},
 	)
 	if err != nil {
@@ -567,8 +647,8 @@ func (u *UtxoRpcChainContext) CurrentEpoch() (uint64, error) {
 // (ReadEraSummary), the tip slot, and the genesis epoch length:
 // start.epoch + (tipSlot - start.slot) / epochLength, where start is the
 // start of the era containing the tip. A server that implements
-// ReadEraSummary in neither utxorpc.v1beta nor utxorpc.v1alpha yields an
-// error matching backend.ErrUnsupported.
+// ReadEraSummary in none of utxorpc.v1, v1beta and v1alpha yields an error
+// matching backend.ErrUnsupported.
 //
 // The genesis epoch length is the Shelley-era length, so a tip inside a Byron
 // era, which has a different one, is rejected rather than miscomputed. A
@@ -620,23 +700,34 @@ func (u *UtxoRpcChainContext) eraSummaryContext(ctx context.Context) ([]*cardano
 	u.cacheMu.Unlock()
 
 	msg, err := callEitherVersion(ctx, u,
-		func(ctx context.Context) (*query.ReadEraSummaryResponse, error) {
-			req := connect.NewRequest(&query.ReadEraSummaryRequest{})
-			u.client.AddHeadersToRequest(req)
-			resp, err := u.client.ReadEraSummaryWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return resp.Msg, nil
-		},
-		func(ctx context.Context) (*query.ReadEraSummaryResponse, error) {
-			req := connect.NewRequest(&alphaquery.ReadEraSummaryRequest{})
-			u.alphaClient.AddHeadersToRequest(req)
-			resp, err := u.alphaClient.ReadEraSummaryWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return transcodeTo(resp.Msg, &query.ReadEraSummaryResponse{})
+		versionCalls[*query.ReadEraSummaryResponse]{
+			v1: func(ctx context.Context) (*query.ReadEraSummaryResponse, error) {
+				req := connect.NewRequest(&query.ReadEraSummaryRequest{})
+				u.v1Client.addHeaders(req)
+				resp, err := u.v1Client.query.ReadEraSummary(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return resp.Msg, nil
+			},
+			beta: func(ctx context.Context) (*query.ReadEraSummaryResponse, error) {
+				req := connect.NewRequest(&betaquery.ReadEraSummaryRequest{})
+				u.betaClient.AddHeadersToRequest(req)
+				resp, err := u.betaClient.ReadEraSummaryWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &query.ReadEraSummaryResponse{})
+			},
+			alpha: func(ctx context.Context) (*query.ReadEraSummaryResponse, error) {
+				req := connect.NewRequest(&alphaquery.ReadEraSummaryRequest{})
+				u.alphaClient.AddHeadersToRequest(req)
+				resp, err := u.alphaClient.ReadEraSummaryWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &query.ReadEraSummaryResponse{})
+			},
 		},
 	)
 	if err != nil {
@@ -765,23 +856,34 @@ func (u *UtxoRpcChainContext) Tip() (uint64, error) {
 
 func (u *UtxoRpcChainContext) TipContext(ctx context.Context) (uint64, error) {
 	msg, err := callWithVersionFallback(ctx, u,
-		func(ctx context.Context) (*syncpb.ReadTipResponse, error) {
-			req := connect.NewRequest(&syncpb.ReadTipRequest{})
-			u.client.AddHeadersToRequest(req)
-			resp, err := u.client.ReadTipWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return resp.Msg, nil
-		},
-		func(ctx context.Context) (*syncpb.ReadTipResponse, error) {
-			req := connect.NewRequest(&alphasync.ReadTipRequest{})
-			u.alphaClient.AddHeadersToRequest(req)
-			resp, err := u.alphaClient.ReadTipWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return transcodeTo(resp.Msg, &syncpb.ReadTipResponse{})
+		versionCalls[*syncpb.ReadTipResponse]{
+			v1: func(ctx context.Context) (*syncpb.ReadTipResponse, error) {
+				req := connect.NewRequest(&syncpb.ReadTipRequest{})
+				u.v1Client.addHeaders(req)
+				resp, err := u.v1Client.sync.ReadTip(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return resp.Msg, nil
+			},
+			beta: func(ctx context.Context) (*syncpb.ReadTipResponse, error) {
+				req := connect.NewRequest(&betasync.ReadTipRequest{})
+				u.betaClient.AddHeadersToRequest(req)
+				resp, err := u.betaClient.ReadTipWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &syncpb.ReadTipResponse{})
+			},
+			alpha: func(ctx context.Context) (*syncpb.ReadTipResponse, error) {
+				req := connect.NewRequest(&alphasync.ReadTipRequest{})
+				u.alphaClient.AddHeadersToRequest(req)
+				resp, err := u.alphaClient.ReadTipWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &syncpb.ReadTipResponse{})
+			},
 		},
 	)
 	if err != nil {
@@ -847,25 +949,29 @@ type utxoPage struct {
 // searchUtxosPage fetches one page of UTxOs for an address. An empty startToken
 // requests the first page.
 //
-// Each version converts its own response rather than reprojecting one onto the
-// other. Apollo reads only native_bytes and txo_ref, which both versions
-// declare identically, so this costs no duplicated logic -- the conversion
+// Each version converts its own response rather than reprojecting one onto
+// another. Apollo reads only native_bytes and txo_ref, which every version
+// declares identically, so this costs no duplicated logic -- the conversion
 // lives once in utxoFromParts -- and it avoids a marshal/unmarshal round trip
 // per page as well as any dependence on the parsed Cardano value structures
 // agreeing between versions.
 //
-// v1beta declares start_token as proto3 optional so it takes a pointer, while
-// v1alpha declares it as a plain string. GetNextToken() returns a string in
-// both and yields "" for an absent token, so the caller's termination check is
-// the same either way.
+// v1 and v1beta declare start_token as proto3 optional so they take a pointer,
+// while v1alpha declares it as a plain string. GetNextToken() returns a string
+// in all three and yields "" for an absent token, so the caller's termination
+// check is the same either way.
 func (u *UtxoRpcChainContext) searchUtxosPage(
 	ctx context.Context,
 	addrBytes []byte,
 	startToken string,
 ) (utxoPage, error) {
-	return callWithVersionFallback(ctx, u,
-		func(ctx context.Context) (utxoPage, error) {
-			maxItems := int32(maxRpcPageItems)
+	var token *string
+	if startToken != "" {
+		token = &startToken
+	}
+	maxItems := int32(maxRpcPageItems)
+	return callWithVersionFallback(ctx, u, versionCalls[utxoPage]{
+		v1: func(ctx context.Context) (utxoPage, error) {
 			req := connect.NewRequest(&query.SearchUtxosRequest{
 				MaxItems: &maxItems,
 				Predicate: &query.UtxoPredicate{
@@ -879,29 +985,39 @@ func (u *UtxoRpcChainContext) searchUtxosPage(
 						},
 					},
 				},
+				StartToken: token,
 			})
-			if startToken != "" {
-				req.Msg.StartToken = &startToken
-			}
-			u.client.AddHeadersToRequest(req)
-			resp, err := u.client.SearchUtxosWithContext(ctx, req)
+			u.v1Client.addHeaders(req)
+			resp, err := u.v1Client.query.SearchUtxos(ctx, req)
 			if err != nil {
 				return utxoPage{}, err
 			}
-			if len(resp.Msg.GetItems()) > maxRpcPageItems {
-				return utxoPage{}, fmt.Errorf("UTxO RPC returned %d items in a page, maximum %d", len(resp.Msg.GetItems()), maxRpcPageItems)
-			}
-			page := utxoPage{nextToken: resp.Msg.GetNextToken()}
-			for _, item := range resp.Msg.GetItems() {
-				utxo, err := utxoFromRpc(item)
-				if err != nil {
-					return utxoPage{}, err
-				}
-				page.utxos = append(page.utxos, utxo)
-			}
-			return page, nil
+			return utxoPageFrom(resp.Msg.GetItems(), resp.Msg.GetNextToken(), utxoFromRpc)
 		},
-		func(ctx context.Context) (utxoPage, error) {
+		beta: func(ctx context.Context) (utxoPage, error) {
+			req := connect.NewRequest(&betaquery.SearchUtxosRequest{
+				MaxItems: &maxItems,
+				Predicate: &betaquery.UtxoPredicate{
+					Match: &betaquery.AnyUtxoPattern{
+						UtxoPattern: &betaquery.AnyUtxoPattern_Cardano{
+							Cardano: &betacardano.TxOutputPattern{
+								Address: &betacardano.AddressPattern{
+									ExactAddress: addrBytes,
+								},
+							},
+						},
+					},
+				},
+				StartToken: token,
+			})
+			u.betaClient.AddHeadersToRequest(req)
+			resp, err := u.betaClient.SearchUtxosWithContext(ctx, req)
+			if err != nil {
+				return utxoPage{}, err
+			}
+			return utxoPageFrom(resp.Msg.GetItems(), resp.Msg.GetNextToken(), utxoFromRpcBeta)
+		},
+		alpha: func(ctx context.Context) (utxoPage, error) {
 			req := connect.NewRequest(&alphaquery.SearchUtxosRequest{
 				MaxItems: maxRpcPageItems,
 				Predicate: &alphaquery.UtxoPredicate{
@@ -922,20 +1038,26 @@ func (u *UtxoRpcChainContext) searchUtxosPage(
 			if err != nil {
 				return utxoPage{}, err
 			}
-			if len(resp.Msg.GetItems()) > maxRpcPageItems {
-				return utxoPage{}, fmt.Errorf("UTxO RPC returned %d items in a page, maximum %d", len(resp.Msg.GetItems()), maxRpcPageItems)
-			}
-			page := utxoPage{nextToken: resp.Msg.GetNextToken()}
-			for _, item := range resp.Msg.GetItems() {
-				utxo, err := utxoFromRpcAlpha(item)
-				if err != nil {
-					return utxoPage{}, err
-				}
-				page.utxos = append(page.utxos, utxo)
-			}
-			return page, nil
+			return utxoPageFrom(resp.Msg.GetItems(), resp.Msg.GetNextToken(), utxoFromRpcAlpha)
 		},
-	)
+	})
+}
+
+// utxoPageFrom converts one version's page of UTxO items, rejecting a page
+// larger than the requested maximum.
+func utxoPageFrom[T any](
+	items []T,
+	nextToken string,
+	convert func(T) (common.Utxo, error),
+) (utxoPage, error) {
+	if len(items) > maxRpcPageItems {
+		return utxoPage{}, fmt.Errorf("UTxO RPC returned %d items in a page, maximum %d", len(items), maxRpcPageItems)
+	}
+	utxos, err := convertUtxoItems(items, convert)
+	if err != nil {
+		return utxoPage{}, err
+	}
+	return utxoPage{utxos: utxos, nextToken: nextToken}, nil
 }
 
 func (u *UtxoRpcChainContext) SubmitTx(txCbor []byte) (common.Blake2b256, error) {
@@ -944,31 +1066,46 @@ func (u *UtxoRpcChainContext) SubmitTx(txCbor []byte) (common.Blake2b256, error)
 
 func (u *UtxoRpcChainContext) SubmitTxContext(ctx context.Context, txCbor []byte) (common.Blake2b256, error) {
 	msg, err := callWithVersionFallback(ctx, u,
-		func(ctx context.Context) (*submit.SubmitTxResponse, error) {
-			req := connect.NewRequest(&submit.SubmitTxRequest{
-				Tx: &submit.AnyChainTx{
-					Type: &submit.AnyChainTx_Raw{Raw: txCbor},
-				},
-			})
-			u.client.AddHeadersToRequest(req)
-			resp, err := u.client.SubmitTxWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return resp.Msg, nil
-		},
-		func(ctx context.Context) (*submit.SubmitTxResponse, error) {
-			req := connect.NewRequest(&alphasubmit.SubmitTxRequest{
-				Tx: &alphasubmit.AnyChainTx{
-					Type: &alphasubmit.AnyChainTx_Raw{Raw: txCbor},
-				},
-			})
-			u.alphaClient.AddHeadersToRequest(req)
-			resp, err := u.alphaClient.SubmitTxWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return transcodeTo(resp.Msg, &submit.SubmitTxResponse{})
+		versionCalls[*submit.SubmitTxResponse]{
+			v1: func(ctx context.Context) (*submit.SubmitTxResponse, error) {
+				req := connect.NewRequest(&submit.SubmitTxRequest{
+					Tx: &submit.AnyChainTx{
+						Type: &submit.AnyChainTx_Raw{Raw: txCbor},
+					},
+				})
+				u.v1Client.addHeaders(req)
+				resp, err := u.v1Client.submit.SubmitTx(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return resp.Msg, nil
+			},
+			beta: func(ctx context.Context) (*submit.SubmitTxResponse, error) {
+				req := connect.NewRequest(&betasubmit.SubmitTxRequest{
+					Tx: &betasubmit.AnyChainTx{
+						Type: &betasubmit.AnyChainTx_Raw{Raw: txCbor},
+					},
+				})
+				u.betaClient.AddHeadersToRequest(req)
+				resp, err := u.betaClient.SubmitTxWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &submit.SubmitTxResponse{})
+			},
+			alpha: func(ctx context.Context) (*submit.SubmitTxResponse, error) {
+				req := connect.NewRequest(&alphasubmit.SubmitTxRequest{
+					Tx: &alphasubmit.AnyChainTx{
+						Type: &alphasubmit.AnyChainTx_Raw{Raw: txCbor},
+					},
+				})
+				u.alphaClient.AddHeadersToRequest(req)
+				resp, err := u.alphaClient.SubmitTxWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &submit.SubmitTxResponse{})
+			},
 		},
 	)
 	if err != nil {
@@ -1012,31 +1149,46 @@ func (u *UtxoRpcChainContext) EvaluateTxContext(
 		return nil, err
 	}
 	msg, err := callWithVersionFallback(ctx, u,
-		func(ctx context.Context) (*submit.EvalTxResponse, error) {
-			req := connect.NewRequest(&submit.EvalTxRequest{
-				Tx: &submit.AnyChainTx{
-					Type: &submit.AnyChainTx_Raw{Raw: txCbor},
-				},
-			})
-			u.client.AddHeadersToRequest(req)
-			resp, err := u.client.EvalTxWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return resp.Msg, nil
-		},
-		func(ctx context.Context) (*submit.EvalTxResponse, error) {
-			req := connect.NewRequest(&alphasubmit.EvalTxRequest{
-				Tx: &alphasubmit.AnyChainTx{
-					Type: &alphasubmit.AnyChainTx_Raw{Raw: txCbor},
-				},
-			})
-			u.alphaClient.AddHeadersToRequest(req)
-			resp, err := u.alphaClient.EvalTxWithContext(ctx, req)
-			if err != nil {
-				return nil, err
-			}
-			return transcodeTo(resp.Msg, &submit.EvalTxResponse{})
+		versionCalls[*submit.EvalTxResponse]{
+			v1: func(ctx context.Context) (*submit.EvalTxResponse, error) {
+				req := connect.NewRequest(&submit.EvalTxRequest{
+					Tx: &submit.AnyChainTx{
+						Type: &submit.AnyChainTx_Raw{Raw: txCbor},
+					},
+				})
+				u.v1Client.addHeaders(req)
+				resp, err := u.v1Client.submit.EvalTx(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return resp.Msg, nil
+			},
+			beta: func(ctx context.Context) (*submit.EvalTxResponse, error) {
+				req := connect.NewRequest(&betasubmit.EvalTxRequest{
+					Tx: &betasubmit.AnyChainTx{
+						Type: &betasubmit.AnyChainTx_Raw{Raw: txCbor},
+					},
+				})
+				u.betaClient.AddHeadersToRequest(req)
+				resp, err := u.betaClient.EvalTxWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &submit.EvalTxResponse{})
+			},
+			alpha: func(ctx context.Context) (*submit.EvalTxResponse, error) {
+				req := connect.NewRequest(&alphasubmit.EvalTxRequest{
+					Tx: &alphasubmit.AnyChainTx{
+						Type: &alphasubmit.AnyChainTx_Raw{Raw: txCbor},
+					},
+				})
+				u.alphaClient.AddHeadersToRequest(req)
+				resp, err := u.alphaClient.EvalTxWithContext(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				return transcodeTo(resp.Msg, &submit.EvalTxResponse{})
+			},
 		},
 	)
 	if err != nil {
@@ -1094,15 +1246,37 @@ func evalTxResponseToExpectedExUnits(
 }
 
 func expectedRedeemerKeys(txCbor []byte) (map[common.RedeemerKey]struct{}, error) {
-	var tx conway.ConwayTransaction
-	if _, err := cbor.Decode(txCbor, &tx); err != nil {
+	tx, err := decodeSubmittedTx(txCbor)
+	if err != nil {
 		return nil, fmt.Errorf("failed to decode submitted transaction: %w", err)
 	}
-	expected := make(map[common.RedeemerKey]struct{}, len(tx.WitnessSet.WsRedeemers.Redeemers))
-	for key := range tx.WitnessSet.WsRedeemers.Redeemers {
-		expected[key] = struct{}{}
+	expected := make(map[common.RedeemerKey]struct{})
+	if witnesses := tx.Witnesses(); witnesses != nil {
+		if redeemers := witnesses.Redeemers(); redeemers != nil {
+			for key := range redeemers.Iter() {
+				expected[key] = struct{}{}
+			}
+		}
 	}
 	return expected, nil
+}
+
+// decodeSubmittedTx decodes a Conway or Dijkstra transaction. Apollo encodes
+// Conway transactions with is_valid and Dijkstra ones without it, so a
+// three-component envelope identifies Dijkstra when the type check cannot.
+func decodeSubmittedTx(txCbor []byte) (common.Transaction, error) {
+	txType, err := ledger.DetermineTransactionType(txCbor)
+	isDijkstra := err == nil && txType == ledger.TxTypeDijkstra
+	if !isDijkstra {
+		var envelope []cbor.RawMessage
+		if _, decodeErr := cbor.Decode(txCbor, &envelope); decodeErr == nil && len(envelope) == 3 {
+			isDijkstra = true
+		}
+	}
+	if isDijkstra {
+		return dijkstra.NewDijkstraTransactionFromCbor(txCbor)
+	}
+	return conway.NewConwayTransactionFromCbor(txCbor)
 }
 
 func parseEvalTxResponse(
@@ -1211,21 +1385,34 @@ func (u *UtxoRpcChainContext) UtxoByRefContext(
 	index uint32,
 ) (*common.Utxo, error) {
 	// Converted per version rather than reprojected: see searchUtxosPage.
-	found, err := callWithVersionFallback(ctx, u,
-		func(ctx context.Context) ([]common.Utxo, error) {
+	found, err := callWithVersionFallback(ctx, u, versionCalls[[]common.Utxo]{
+		v1: func(ctx context.Context) ([]common.Utxo, error) {
 			req := connect.NewRequest(&query.ReadUtxosRequest{
 				Keys: []*query.TxoRef{
 					{Hash: txHash.Bytes(), Index: index},
 				},
 			})
-			u.client.AddHeadersToRequest(req)
-			resp, err := u.client.ReadUtxosWithContext(ctx, req)
+			u.v1Client.addHeaders(req)
+			resp, err := u.v1Client.query.ReadUtxos(ctx, req)
 			if err != nil {
 				return nil, err
 			}
 			return convertUtxoItems(resp.Msg.GetItems(), utxoFromRpc)
 		},
-		func(ctx context.Context) ([]common.Utxo, error) {
+		beta: func(ctx context.Context) ([]common.Utxo, error) {
+			req := connect.NewRequest(&betaquery.ReadUtxosRequest{
+				Keys: []*betaquery.TxoRef{
+					{Hash: txHash.Bytes(), Index: index},
+				},
+			})
+			u.betaClient.AddHeadersToRequest(req)
+			resp, err := u.betaClient.ReadUtxosWithContext(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			return convertUtxoItems(resp.Msg.GetItems(), utxoFromRpcBeta)
+		},
+		alpha: func(ctx context.Context) ([]common.Utxo, error) {
 			req := connect.NewRequest(&alphaquery.ReadUtxosRequest{
 				Keys: []*alphaquery.TxoRef{
 					{Hash: txHash.Bytes(), Index: index},
@@ -1238,7 +1425,7 @@ func (u *UtxoRpcChainContext) UtxoByRefContext(
 			}
 			return convertUtxoItems(resp.Msg.GetItems(), utxoFromRpcAlpha)
 		},
-	)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1284,15 +1471,21 @@ func convertUtxoItems[T any](
 	return out, nil
 }
 
+// utxoFromRpcBeta is the v1beta counterpart of utxoFromRpc.
+func utxoFromRpcBeta(item *betaquery.AnyUtxoData) (common.Utxo, error) {
+	ref := item.GetTxoRef()
+	return utxoFromParts(item.GetNativeBytes(), ref.GetHash(), ref.GetIndex())
+}
+
 // utxoFromRpcAlpha is the v1alpha counterpart of utxoFromRpc.
 //
-// Apollo reads only native_bytes and txo_ref from a UTxO response, and both
-// proto versions declare those identically, so each version converts its own
+// Apollo reads only native_bytes and txo_ref from a UTxO response, and every
+// proto version declares those identically, so each version converts its own
 // response and shares utxoFromParts. That avoids reprojecting these messages
 // between versions, which would mean a marshal/unmarshal round trip per page
 // and a dependency on the parsed Cardano value structures agreeing -- they
 // nearly do, but v1alpha carries Asset.mint_coin and Multiasset.redeemer with
-// no v1beta counterpart.
+// no counterpart in the newer versions.
 func utxoFromRpcAlpha(item *alphaquery.AnyUtxoData) (common.Utxo, error) {
 	ref := item.GetTxoRef()
 	return utxoFromParts(item.GetNativeBytes(), ref.GetHash(), ref.GetIndex())
@@ -1347,6 +1540,8 @@ func utxorpcPurposeToRedeemerTag(purpose cardano.RedeemerPurpose) (common.Redeem
 		return common.RedeemerTagVoting, nil
 	case cardano.RedeemerPurpose_REDEEMER_PURPOSE_PROPOSE:
 		return common.RedeemerTagProposing, nil
+	case cardano.RedeemerPurpose_REDEEMER_PURPOSE_GUARDING:
+		return common.RedeemerTagGuarding, nil
 	default:
 		return 0, fmt.Errorf("unsupported redeemer purpose: %d", purpose)
 	}
@@ -1366,6 +1561,8 @@ func utxorpcZeroBasedPurposeToRedeemerTag(purpose cardano.RedeemerPurpose) (comm
 		return common.RedeemerTagVoting, nil
 	case cardano.RedeemerPurpose_REDEEMER_PURPOSE_VOTE:
 		return common.RedeemerTagProposing, nil
+	case cardano.RedeemerPurpose_REDEEMER_PURPOSE_PROPOSE:
+		return common.RedeemerTagGuarding, nil
 	default:
 		return 0, fmt.Errorf("unsupported zero-based redeemer purpose: %d", purpose)
 	}
