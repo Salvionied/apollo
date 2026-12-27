@@ -165,6 +165,10 @@ func TestProtocolParamsCacheReturnsCopies(t *testing.T) {
 	first.CostModels["PlutusV3"][0] = -1
 	first.CostModels["PlutusV9"] = []int64{1}
 	first.MinFeeRefScriptCostPerByteRational.SetInt64(-1)
+	if first.PriceMemRational.Cmp(big.NewRat(577, 10000)) != 0 || first.PriceStepRational.Cmp(big.NewRat(721, 10000000)) != 0 {
+		t.Fatalf("exact prices = %s, %s; want 577/10000 and 721/10000000", first.PriceMemRational, first.PriceStepRational)
+	}
+	first.PriceMemRational.SetInt64(-1)
 
 	second, err := ctx.ProtocolParams()
 	if err != nil {
@@ -178,6 +182,9 @@ func TestProtocolParamsCacheReturnsCopies(t *testing.T) {
 	}
 	if got := second.MinFeeRefScriptCostPerByteRational; got.Cmp(big.NewRat(15, 1)) != 0 {
 		t.Fatalf("cached ref script price = %s, want 15", got)
+	}
+	if got := second.PriceMemRational; got.Cmp(big.NewRat(577, 10000)) != 0 {
+		t.Fatalf("cached memory price = %s, want 577/10000", got)
 	}
 	if n := server.callCount("ReadParams"); n != 1 {
 		t.Fatalf("ReadParams called %d times, want 1", n)

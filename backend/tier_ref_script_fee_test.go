@@ -165,3 +165,33 @@ func TestTierRefScriptFeeLargeFiniteDecreasingPrice(t *testing.T) {
 		t.Fatalf("partial final tier fee = %d, %v; want %d", got, err, want)
 	}
 }
+
+func TestExecutionPricesRational(t *testing.T) {
+	// An exact price takes precedence over its float64 field.
+	exact := ProtocolParameters{
+		PriceMem:          0.3333333333333333,
+		PriceStep:         0.0000721,
+		PriceMemRational:  big.NewRat(1, 3),
+		PriceStepRational: big.NewRat(721, 10000000),
+	}
+	mem, step := exact.ExecutionPricesRational()
+	if mem.Cmp(big.NewRat(1, 3)) != 0 || step.Cmp(big.NewRat(721, 10000000)) != 0 {
+		t.Fatalf("exact prices = %s, %s; want 1/3 and 721/10000000", mem, step)
+	}
+	mem.SetInt64(-1)
+	if exact.PriceMemRational.Cmp(big.NewRat(1, 3)) != 0 {
+		t.Fatal("ExecutionPricesRational must return copies")
+	}
+
+	// Without one, the float64 field's shortest decimal is used, recovering
+	// the decimal a JSON provider reported.
+	decimal := ProtocolParameters{PriceMem: 0.0577, PriceStep: 0.0000721}
+	mem, step = decimal.ExecutionPricesRational()
+	if mem.Cmp(big.NewRat(577, 10000)) != 0 || step.Cmp(big.NewRat(721, 10000000)) != 0 {
+		t.Fatalf("decimal prices = %s, %s; want 577/10000 and 721/10000000", mem, step)
+	}
+
+	if mem, _ := (ProtocolParameters{PriceMem: math.NaN()}).ExecutionPricesRational(); mem != nil {
+		t.Fatalf("NaN price = %s, want nil", mem)
+	}
+}

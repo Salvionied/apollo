@@ -128,6 +128,12 @@ func protocolParamsFromConway(p *conway.ConwayProtocolParameters) (backend.Proto
 		CoinsPerUtxoByte:     strconv.FormatUint(p.AdaPerUtxoByte, 10),
 		CostModels:           costModelsFromLedger(p.CostModels),
 	}
+	if r := p.ExecutionCosts.MemPrice; r != nil && r.Rat != nil && r.Sign() >= 0 {
+		pp.PriceMemRational = new(big.Rat).Set(r.Rat)
+	}
+	if r := p.ExecutionCosts.StepPrice; r != nil && r.Rat != nil && r.Sign() >= 0 {
+		pp.PriceStepRational = new(big.Rat).Set(r.Rat)
+	}
 	if r := p.MinFeeRefScriptCostPerByte; r != nil && r.Rat != nil {
 		if r.Sign() < 0 {
 			errs = append(errs, fmt.Errorf("reference script price is negative: %s", r.RatString()))

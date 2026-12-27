@@ -82,6 +82,8 @@ func TestProtocolParamsFromConway(t *testing.T) {
 		MinPoolCost:                 "170000000",
 		PriceMem:                    0.0577,
 		PriceStep:                   0.0000721,
+		PriceMemRational:            big.NewRat(577, 10000),
+		PriceStepRational:           big.NewRat(721, 10000000),
 		MaxTxExMem:                  "14000000",
 		MaxTxExSteps:                "10000000000",
 		MaxBlockExMem:               "62000000",

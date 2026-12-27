@@ -338,6 +338,12 @@ func TestProtocolParams(t *testing.T) {
 			t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
 		}
 	}
+	if pp.PriceMemRational == nil || pp.PriceMemRational.Cmp(big.NewRat(577, 10000)) != 0 {
+		t.Errorf("PriceMemRational = %v, want 577/10000", pp.PriceMemRational)
+	}
+	if pp.PriceStepRational == nil || pp.PriceStepRational.Cmp(big.NewRat(721, 10000000)) != 0 {
+		t.Errorf("PriceStepRational = %v, want 721/10000000", pp.PriceStepRational)
+	}
 	if pp.MinFeeRefScriptCostPerByteRational == nil || pp.MinFeeRefScriptCostPerByteRational.Cmp(big.NewRat(15, 1)) != 0 {
 		t.Errorf("MinFeeRefScriptCostPerByteRational = %v, want 15", pp.MinFeeRefScriptCostPerByteRational)
 	}

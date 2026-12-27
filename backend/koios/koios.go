@@ -695,6 +695,15 @@ func (p *koiosEpochParams) toProtocolParams() (backend.ProtocolParameters, error
 		errs = append(errs, err)
 		return *s
 	}
+	// exactPrice keeps the reported decimal for fee computation; price above
+	// has already rejected a malformed or negative value.
+	exactPrice := func(n json.Number) *big.Rat {
+		r, err := backendutil.ParseRational(string(n))
+		if err != nil || r.Sign() < 0 {
+			return nil
+		}
+		return r
+	}
 	price := func(n json.Number, name string) float64 {
 		r, err := backendutil.ParseRational(string(n))
 		if err == nil && r.Sign() < 0 {
@@ -721,6 +730,8 @@ func (p *koiosEpochParams) toProtocolParams() (backend.ProtocolParameters, error
 		MinPoolCost:          lovelace(p.MinPoolCost, "min_pool_cost"),
 		PriceMem:             price(p.PriceMem, "price_mem"),
 		PriceStep:            price(p.PriceStep, "price_step"),
+		PriceMemRational:     exactPrice(p.PriceMem),
+		PriceStepRational:    exactPrice(p.PriceStep),
 		MaxTxExMem:           integerString(p.MaxTxExMem, "max_tx_ex_mem"),
 		MaxTxExSteps:         integerString(p.MaxTxExSteps, "max_tx_ex_steps"),
 		MaxBlockExMem:        integerString(p.MaxBlockExMem, "max_block_ex_mem"),

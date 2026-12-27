@@ -346,6 +346,8 @@ func (u *UtxoRpcChainContext) fetchProtocolParams(ctx context.Context) (backend.
 	}
 	pp.PriceMem = priceMem
 	pp.PriceStep = priceStep
+	pp.PriceMemRational = big.NewRat(int64(params.GetPrices().GetMemory().GetNumerator()), int64(params.GetPrices().GetMemory().GetDenominator()))
+	pp.PriceStepRational = big.NewRat(int64(params.GetPrices().GetSteps().GetNumerator()), int64(params.GetPrices().GetSteps().GetDenominator()))
 
 	if err := setProtocolVersion(&pp, params.GetProtocolVersion()); err != nil {
 		return backend.ProtocolParameters{}, err
