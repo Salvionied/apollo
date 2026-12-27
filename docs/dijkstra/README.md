@@ -104,6 +104,17 @@ providers. When the provider reports `MaximumReferenceScriptsSize`, a
 Dijkstra build that exceeds it is rejected before submission. Conway builds
 keep the fixed Conway defaults.
 
+## Conformance
+
+`dijkstra_golden_test.go` checks Apollo against the golden files cardano-ledger
+publishes for Dijkstra, copied into `testdata/cardano-ledger`. Apollo loads the
+ledger's example transaction and re-emits it byte for byte, signs it without
+changing its body, and computes the transaction ID and the ledger's
+block-body hash from those bytes. Execution-unit and reference-script fees at
+the golden protocol parameters match the ledger formulas exactly. A
+transaction that fails to decode is rejected rather than loaded as another
+era.
+
 ## Not yet implemented
 
 Nested transactions (CIP-118) are out of scope. Native-asset withdrawals and
