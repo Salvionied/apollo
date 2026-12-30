@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -55,6 +56,10 @@ func loadDijkstraGolden(t *testing.T) *Apollo {
 	return a
 }
 
+// TestDijkstraLedgerGoldenRoundTrip checks that Apollo decodes the ledger's
+// example transaction and preserves its bytes. Decoded gouroboros types return
+// their input bytes when marshaled, so this does not exercise the encoders;
+// TestDijkstraLedgerGoldenFieldEncodings does.
 func TestDijkstraLedgerGoldenRoundTrip(t *testing.T) {
 	golden := readDijkstraGolden(t, "tx.cbor")
 	a := loadDijkstraGolden(t)
@@ -66,11 +71,11 @@ func TestDijkstraLedgerGoldenRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, golden) {
-		t.Fatal("GetTxCbor does not reproduce the ledger's reference encoding")
+		t.Fatal("GetTxCbor does not preserve the ledger's bytes")
 	}
 
-	// The example exercises the Dijkstra-only body fields and witnesses, so a
-	// byte-identical round trip covers their encodings.
+	// The example must keep carrying the Dijkstra-only body fields and witnesses
+	// that these tests decode and re-encode.
 	tx := a.GetDijkstraTx()
 	body := tx.Body
 	for name, present := range map[string]bool{
@@ -82,6 +87,81 @@ func TestDijkstraLedgerGoldenRoundTrip(t *testing.T) {
 	} {
 		if !present {
 			t.Errorf("golden transaction lacks %s; the fixture no longer covers it", name)
+		}
+	}
+}
+
+// TestDijkstraLedgerGoldenFieldEncodings rebuilds the Dijkstra-only body fields
+// and witnesses of the example transaction from their decoded values, without
+// the input bytes that decoded types keep, and compares their encodings with
+// the ledger's. Maps are compared entry by entry, because gouroboros orders map
+// keys differently from the ledger's example.
+func TestDijkstraLedgerGoldenFieldEncodings(t *testing.T) {
+	parts := dijkstraGoldenTxParts(t)
+	tx := loadDijkstraGolden(t).GetDijkstraTx()
+	if tx.Body.TxGuards == nil {
+		t.Fatal("golden transaction lacks guards")
+	}
+
+	rawFields := func(data []byte) map[uint64]cbor.RawMessage {
+		t.Helper()
+		var fields map[uint64]cbor.RawMessage
+		if _, err := cbor.Decode(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		return fields
+	}
+	encodeFields := func(v any) map[uint64]cbor.RawMessage {
+		t.Helper()
+		data, err := cbor.Encode(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rawFields(data)
+	}
+	goldenBody, goldenWitnesses := rawFields(parts[0]), rawFields(parts[1])
+	body := encodeFields(&dijkstra.DijkstraTransactionBody{
+		TxGuards: &dijkstra.DijkstraGuards{
+			Credentials: tx.Body.TxGuards.Credentials,
+			KeyHashes:   tx.Body.TxGuards.KeyHashes,
+		},
+		TxCurrentTreasuryValue: tx.Body.TxCurrentTreasuryValue,
+		TxDirectDeposits:       tx.Body.TxDirectDeposits,
+		TxBalanceIntervals:     tx.Body.TxBalanceIntervals,
+	})
+	witnesses := encodeFields(&dijkstra.DijkstraTransactionWitnessSet{
+		WsPlutusV4Scripts: cbor.NewSetType(tx.WitnessSet.WsPlutusV4Scripts.Items(), true),
+	})
+
+	for _, c := range []struct {
+		name      string
+		got, want cbor.RawMessage
+		isMap     bool
+	}{
+		{"guards (14)", body[14], goldenBody[14], false},
+		{"current treasury value (21)", body[21], goldenBody[21], false},
+		{"direct deposits (25)", body[25], goldenBody[25], true},
+		{"account balance intervals (26)", body[26], goldenBody[26], true},
+		{"Plutus V4 scripts (witness key 8)", witnesses[8], goldenWitnesses[8], false},
+	} {
+		if len(c.want) == 0 {
+			t.Errorf("golden transaction lacks %s", c.name)
+			continue
+		}
+		equal := bytes.Equal(c.got, c.want)
+		if c.isMap {
+			var got, want map[cbor.ByteString]cbor.RawMessage
+			if _, err := cbor.Decode(c.got, &got); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if _, err := cbor.Decode(c.want, &want); err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			equal = len(c.got) == len(c.want) && maps.EqualFunc(got, want,
+				func(x, y cbor.RawMessage) bool { return bytes.Equal(x, y) })
+		}
+		if !equal {
+			t.Errorf("%s encodes as %x, want %x", c.name, c.got, c.want)
 		}
 	}
 }

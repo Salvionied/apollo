@@ -107,13 +107,18 @@ keep the fixed Conway defaults.
 ## Conformance
 
 `dijkstra_golden_test.go` checks Apollo against the golden files cardano-ledger
-publishes for Dijkstra, copied into `testdata/cardano-ledger`. Apollo loads the
-ledger's example transaction and re-emits it byte for byte, signs it without
+publishes for Dijkstra, copied into `testdata/cardano-ledger`. Apollo decodes
+the ledger's example transaction and preserves its bytes, signs it without
 changing its body, and computes the transaction ID and the ledger's
-block-body hash from those bytes. Execution-unit and reference-script fees at
-the golden protocol parameters match the ledger formulas exactly. A
-transaction that fails to decode is rejected rather than loaded as another
-era.
+block-body hash from those bytes. Guards, direct deposits, account balance
+intervals, the current treasury value and Plutus V4 scripts are also encoded
+again from their decoded values and match the ledger's encoding, apart from
+map entry order. The other fields are checked for decoding and byte
+preservation only: gouroboros encodes certificates and proposal procedures
+without the set tag (258) the example uses. Execution-unit and
+reference-script fees at the golden protocol parameters match the ledger
+formulas exactly. A transaction that fails to decode is rejected rather than
+loaded as another era.
 
 ## Not yet implemented
 
