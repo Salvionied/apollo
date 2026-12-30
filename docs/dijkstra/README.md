@@ -48,6 +48,9 @@ the transaction (`AddGuard`). The script integrity hash uses the provider's
 
 `AddWithdrawal` accepts any amount up to the account balance (CIP-159 partial
 withdrawals) and does not require the account to delegate to a DRep (CIP-181).
+The ledger allows a partial withdrawal only when the transaction uses no Plutus
+V1, V2 or V3 script. With one, each withdrawal must be zero or the full account
+balance; Apollo does not know the balance, so it does not check this.
 `AddDijkstraProposal` takes a `dijkstra.DijkstraProposalProcedure`, whose
 `DijkstraParameterChangeGovAction` can update parameters introduced by the
 era, such as the CIP-50 `MaxPledgeLeverage`. Proposal deposits are included in
@@ -115,7 +118,8 @@ intervals, the current treasury value and Plutus V4 scripts are also encoded
 again from their decoded values and match the ledger's encoding, apart from
 map entry order. The other fields are checked for decoding and byte
 preservation only: gouroboros encodes certificates and proposal procedures
-without the set tag (258) the example uses. Execution-unit and
+without the set tag (258) the example uses, which the ledger accepts because
+the tag is optional. Execution-unit and
 reference-script fees at the golden protocol parameters match the ledger
 formulas exactly. A transaction that fails to decode is rejected rather than
 loaded as another era.
