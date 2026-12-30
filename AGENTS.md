@@ -272,8 +272,9 @@ Repository-local commands, APIs, and architecture belong here, in
 source or test over copying explanations that can drift.
 
 Update user documentation and examples when behavior, supported APIs,
-configuration, or toolchain requirements change. Update `CHANGELOG.md` when the
-project's release-facing convention calls for it. Keep examples reproducible
+configuration, or toolchain requirements change. Do not edit `CHANGELOG.md`: it
+is generated from commit subjects at release time, as
+[CONTRIBUTING.md](CONTRIBUTING.md) describes. Keep examples reproducible
 and compile-tested where practical. Do not present historical cardano-cli parity
 notes as current without revalidation.
 
