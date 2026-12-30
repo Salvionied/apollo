@@ -86,9 +86,10 @@ A key-hash or native-script entry takes a nil datum and a Plutus entry
 requires one.
 
 Guarding redeemers need an evaluator that reports the guarding purpose.
-Ogmios and Blockfrost parse it; UTxO RPC has no guarding purpose, so
-`Complete` fails with a missing guarding-redeemer budget unless execution
-units are supplied and estimation is disabled.
+Ogmios and Blockfrost parse it, and so does UTxO RPC when the server answers
+on `utxorpc.v1`. The older UTxO RPC versions have no guarding purpose, so
+against a server without v1 `Complete` fails with a missing guarding-redeemer
+budget unless execution units are supplied and estimation is disabled.
 
 ## Reference-script fees
 
@@ -98,9 +99,10 @@ A Dijkstra build that consumes reference scripts therefore requires the
 provider to report both values (`MinFeeReferenceScriptsRange` and
 `MinFeeReferenceScriptsMultiplierRational`); `Complete` returns an error
 rather than pricing the transaction against Conway's constants. Ogmios reports
-them through `minFeeReferenceScripts`; Blockfrost and UTxO RPC currently do
-not, so Dijkstra builds that use reference scripts fail clearly on those
-providers. When the provider reports `MaximumReferenceScriptsSize`, a
+them through `minFeeReferenceScripts` and UTxO RPC through
+`ref_script_cost_stride` and `ref_script_cost_multiplier` on `utxorpc.v1`.
+Blockfrost and UTxO RPC servers without v1 do not, so Dijkstra builds that use
+reference scripts fail clearly on those providers. When the provider reports `MaximumReferenceScriptsSize`, a
 Dijkstra build that exceeds it is rejected before submission. Conway builds
 keep the fixed Conway defaults.
 

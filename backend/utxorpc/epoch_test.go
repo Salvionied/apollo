@@ -7,11 +7,11 @@ import (
 	"testing"
 	"time"
 
+	cardano "github.com/utxorpc/go-codegen/utxorpc/v1/cardano"
+	query "github.com/utxorpc/go-codegen/utxorpc/v1/query"
+	syncpb "github.com/utxorpc/go-codegen/utxorpc/v1/sync"
 	alphacardano "github.com/utxorpc/go-codegen/utxorpc/v1alpha/cardano"
 	alphaquery "github.com/utxorpc/go-codegen/utxorpc/v1alpha/query"
-	cardano "github.com/utxorpc/go-codegen/utxorpc/v1beta/cardano"
-	query "github.com/utxorpc/go-codegen/utxorpc/v1beta/query"
-	syncpb "github.com/utxorpc/go-codegen/utxorpc/v1beta/sync"
 
 	"github.com/Salvionied/apollo/v2/backend"
 )
@@ -177,6 +177,9 @@ func TestCurrentEpochFallsBackToV1Alpha(t *testing.T) {
 		t.Fatalf("CurrentEpoch() = %d, want 237", got)
 	}
 	if n := server.callCount("ReadEraSummary"); n != 1 {
+		t.Fatalf("v1 ReadEraSummary called %d times, want 1", n)
+	}
+	if n := server.callCount("beta.ReadEraSummary"); n != 1 {
 		t.Fatalf("v1beta ReadEraSummary called %d times, want 1", n)
 	}
 	if n := server.callCount("alpha.ReadEraSummary"); n != 1 {

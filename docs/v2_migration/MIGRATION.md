@@ -411,9 +411,10 @@ If you supply your own transport, or a test double, use
 `ogmios.NewOgmiosChainContextFromClients` with the Apollo-owned
 `ogmios.OgmiosClient` and `ogmios.KupoClient` interfaces.
 
-**UTxO RPC speaks v1beta.** The backend now calls `utxorpc.v1beta` and falls
-back to v1alpha when the server reports `UNIMPLEMENTED`, so both Dolos
-configurations work. Constructing the context is unchanged.
+**UTxO RPC prefers v1.** The backend now calls `utxorpc.v1` first and moves
+to `utxorpc.v1beta`, then `utxorpc.v1alpha`, only while the server reports
+`UNIMPLEMENTED`, so servers that speak only the older versions still work.
+Only v1 carries the Dijkstra fields. Constructing the context is unchanged.
 
 ### 13. Coin Selection Changed Default
 
