@@ -283,6 +283,47 @@ func TestGenesisParamsFallsBackToV1Alpha(t *testing.T) {
 	}
 }
 
+// TestGenesisParamsStartsWithNegotiatedVersion checks that ReadGenesis goes to
+// the version already negotiated and does not probe the newer ones again.
+func TestGenesisParamsStartsWithNegotiatedVersion(t *testing.T) {
+	alphaGenesis := &alphacardano.Genesis{}
+	if err := transcode(testGenesis(), alphaGenesis); err != nil {
+		t.Fatal(err)
+	}
+	alphaParams := &alphacardano.PParams{}
+	if err := transcode(testPParams(), alphaParams); err != nil {
+		t.Fatal(err)
+	}
+	server, ctx := newQueryServer(t, map[string]queryReply{
+		"alpha.ReadParams": {msg: &alphaquery.ReadParamsResponse{
+			Values: &alphaquery.AnyChainParams{
+				Params: &alphaquery.AnyChainParams_Cardano{Cardano: alphaParams},
+			},
+		}},
+		"alpha.ReadGenesis": {msg: &alphaquery.ReadGenesisResponse{
+			Config: &alphaquery.ReadGenesisResponse_Cardano{Cardano: alphaGenesis},
+		}},
+	})
+	if _, err := ctx.ProtocolParams(); err != nil {
+		t.Fatal(err)
+	}
+	if got := ctx.negotiatedVersion(); got != protoVersionV1Alpha {
+		t.Fatalf("negotiated version = %s, want v1alpha", got)
+	}
+	if _, err := ctx.GenesisParams(); err != nil {
+		t.Fatal(err)
+	}
+	for method, want := range map[string]int{
+		"alpha.ReadGenesis": 1,
+		"beta.ReadGenesis":  0,
+		"ReadGenesis":       0,
+	} {
+		if n := server.callCount(method); n != want {
+			t.Errorf("%s called %d times, want %d", method, n, want)
+		}
+	}
+}
+
 // TestGenesisParamsIgnoresNegotiatedVersion covers servers whose versions
 // differ in which RPCs they implement: once another call has settled on one
 // version, ReadGenesis must still reach the other when only it serves

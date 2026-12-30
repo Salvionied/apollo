@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"connectrpc.com/connect"
 	"github.com/blinklabs-io/gouroboros/cbor"
 	"github.com/blinklabs-io/gouroboros/ledger/babbage"
 	"github.com/blinklabs-io/gouroboros/ledger/common"
@@ -113,6 +114,7 @@ const testTipSlot = 4242
 // some versions but not others behaves.
 type versionRouter struct {
 	serve     string // proto package fragment to accept, e.g. "utxorpc.v1alpha."; "utxorpc." accepts all
+	deny      string // proto package fragment to answer with PERMISSION_DENIED; "" denies none
 	submitRef []byte
 
 	mu    sync.Mutex
@@ -157,6 +159,11 @@ func (r *versionRouter) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	// gRPC carries its status in trailers, not headers.
 	w.Header().Set("Content-Type", "application/grpc")
 	w.Header().Set("Trailer", "Grpc-Status, Grpc-Message")
+	if r.deny != "" && strings.Contains(req.URL.Path, r.deny) {
+		w.WriteHeader(http.StatusOK)
+		w.Header().Set("Grpc-Status", "7") // PERMISSION_DENIED
+		return
+	}
 	if !strings.Contains(req.URL.Path, r.serve) {
 		w.WriteHeader(http.StatusOK)
 		w.Header().Set("Grpc-Status", "12") // UNIMPLEMENTED
@@ -698,6 +705,25 @@ func TestNonUnimplementedErrorsDoNotFallBack(t *testing.T) {
 			"negotiated version = %s after a transport-level failure, want unknown",
 			got,
 		)
+	}
+}
+
+// TestFallbackStopsAtNonUnimplementedError covers a failure partway down the
+// fallback chain: v1 is UNIMPLEMENTED, and v1beta fails for another reason. The
+// v1beta error must be returned without trying v1alpha, which would answer, and
+// the version must stay unnegotiated.
+func TestFallbackStopsAtNonUnimplementedError(t *testing.T) {
+	router, srv := newVersionRouter(t, "utxorpc.v1alpha.")
+	router.deny = "utxorpc.v1beta."
+	cc := NewUtxoRpcChainContext(srv.URL, 1, nil)
+
+	_, err := cc.TipContext(t.Context())
+	if got := connect.CodeOf(err); got != connect.CodePermissionDenied {
+		t.Fatalf("TipContext() error = %v (code %s), want the v1beta permission error", err, got)
+	}
+	assertAttempts(t, router.recorded(), "utxorpc.v1.", "utxorpc.v1beta.")
+	if got := cc.negotiatedVersion(); got != protoVersionUnknown {
+		t.Errorf("negotiated version = %s after a failed fallback, want unknown", got)
 	}
 }
 
