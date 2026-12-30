@@ -40,7 +40,7 @@ also limits each individual response to 16 MiB.
 | [Koios](koios.md) | `backend/koios` | Hosted or self-hosted HTTP; reports full capabilities including additional UTxOs |
 | [Ogmios + Kupo](ogmios.md) | `backend/ogmios` | Self-hosted node; Kupo optional for address UTxOs and script CBOR |
 | [Ouroboros](ouroboros.md) | `backend/ouroboros` | Local cardano-node over node-to-client; scripts evaluated in-process; no script lookup |
-| [UTxO RPC](utxorpc.md) | `backend/utxorpc` | gRPC/`connect`; prefers `utxorpc.v1beta`, falls back to v1alpha |
+| [UTxO RPC](utxorpc.md) | `backend/utxorpc` | gRPC/`connect`; prefers `utxorpc.v1`, falls back to v1beta and v1alpha |
 | [Fixed](fixed_and_cache.md) | `backend/fixed` | Deterministic tests; no live chain |
 | [Cache](fixed_and_cache.md) | `backend/cache` | TTL wrapper around another context |
 | [Local evaluation](localeval.md) | `backend/localeval` | Evaluates scripts in-process; wraps another context or runs offline |
