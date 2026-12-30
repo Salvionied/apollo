@@ -250,6 +250,11 @@ type ProtocolParameters struct {
 	// provider-supplied per-tier multiplier. It takes precedence over the
 	// legacy integer field above when computing transaction fees.
 	MinFeeReferenceScriptsMultiplierRational *big.Rat `json:"-"`
+	// PriceMemRational and PriceStepRational preserve the exact
+	// provider-supplied execution-unit prices. They take precedence over the
+	// float64 PriceMem and PriceStep fields when computing transaction fees.
+	PriceMemRational  *big.Rat `json:"-"`
+	PriceStepRational *big.Rat `json:"-"`
 	// MinFeeRefScriptCostPerByte is the BlockFrost/ledger flat name for the
 	// reference-script base price (lovelace per byte for the first tier). Some
 	// providers (e.g. BlockFrost) expose only this field and not the structured
@@ -284,6 +289,21 @@ func (p ProtocolParameters) RefScriptFeePerByte() float64 {
 	}
 	value, _ := r.Float64()
 	return value
+}
+
+// ExecutionPricesRational returns the exact memory and step prices. A price
+// without an exact value falls back to the shortest decimal form of its
+// float64 field, which recovers the decimal a provider reported. The returned
+// rationals are copies and may be safely modified by callers; either is nil if
+// its float64 field is NaN or infinite.
+func (p ProtocolParameters) ExecutionPricesRational() (mem, step *big.Rat) {
+	exact := func(r *big.Rat, f float64) *big.Rat {
+		if r != nil {
+			return new(big.Rat).Set(r)
+		}
+		return rationalFromFloat64(f)
+	}
+	return exact(p.PriceMemRational, p.PriceMem), exact(p.PriceStepRational, p.PriceStep)
 }
 
 // RefScriptFeePerByteRational returns the exact first-tier reference-script

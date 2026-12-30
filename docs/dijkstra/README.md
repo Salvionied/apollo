@@ -48,6 +48,9 @@ the transaction (`AddGuard`). The script integrity hash uses the provider's
 
 `AddWithdrawal` accepts any amount up to the account balance (CIP-159 partial
 withdrawals) and does not require the account to delegate to a DRep (CIP-181).
+The ledger allows a partial withdrawal only when the transaction uses no Plutus
+V1, V2 or V3 script. With one, each withdrawal must be zero or the full account
+balance; Apollo does not know the balance, so it does not check this.
 `AddDijkstraProposal` takes a `dijkstra.DijkstraProposalProcedure`, whose
 `DijkstraParameterChangeGovAction` can update parameters introduced by the
 era, such as the CIP-50 `MaxPledgeLeverage`. Proposal deposits are included in
@@ -105,6 +108,23 @@ Blockfrost and UTxO RPC servers without v1 do not, so Dijkstra builds that use
 reference scripts fail clearly on those providers. When the provider reports `MaximumReferenceScriptsSize`, a
 Dijkstra build that exceeds it is rejected before submission. Conway builds
 keep the fixed Conway defaults.
+
+## Conformance
+
+`dijkstra_golden_test.go` checks Apollo against the golden files cardano-ledger
+publishes for Dijkstra, copied into `testdata/cardano-ledger`. Apollo decodes
+the ledger's example transaction and preserves its bytes, signs it without
+changing its body, and computes the transaction ID and the ledger's
+block-body hash from those bytes. Guards, direct deposits, account balance
+intervals, the current treasury value and Plutus V4 scripts are also encoded
+again from their decoded values and match the ledger's encoding, apart from
+map entry order. The other fields are checked for decoding and byte
+preservation only: gouroboros encodes certificates and proposal procedures
+without the set tag (258) the example uses, which the ledger accepts because
+the tag is optional. Execution-unit and
+reference-script fees at the golden protocol parameters match the ledger
+formulas exactly. A transaction that fails to decode is rejected rather than
+loaded as another era.
 
 ## Not yet implemented
 

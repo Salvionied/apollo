@@ -614,6 +614,8 @@ func (p *ogmiosProtocolParams) toProtocolParams() (backend.ProtocolParameters, e
 		MinPoolCost:         strconv.FormatInt(p.MinPoolCost.Lovelace, 10),
 		PriceMem:            priceMem,
 		PriceStep:           priceStep,
+		PriceMemRational:    exactPrice(p.ScriptPrices.Memory),
+		PriceStepRational:   exactPrice(p.ScriptPrices.CPU),
 		MaxTxExMem:          strconv.FormatInt(p.MaxTxExUnits.Memory, 10),
 		MaxTxExSteps:        strconv.FormatInt(p.MaxTxExUnits.CPU, 10),
 		MaxBlockExMem:       strconv.FormatInt(p.MaxBlockExUnits.Memory, 10),
@@ -1163,4 +1165,15 @@ func ogmiosScriptToScriptRef(scriptJSON json.RawMessage) (*common.ScriptRef, err
 	}
 
 	return backendutil.ScriptRefFromBytes(scriptType, scriptBytes, "")
+}
+
+// exactPrice parses an execution price without passing it through floating
+// point. ParseFraction has already rejected a malformed value; a value that
+// still fails here leaves fee computation on the float64 price.
+func exactPrice(s string) *big.Rat {
+	r, err := backendutil.ParseRational(s)
+	if err != nil || r.Sign() < 0 {
+		return nil
+	}
+	return r
 }

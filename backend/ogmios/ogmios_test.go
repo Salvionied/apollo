@@ -821,6 +821,12 @@ func assertOgmiosV6ProtocolParams(t *testing.T, pp backend.ProtocolParameters) {
 	if got, want := pp.PriceStep, 721.0/10000000.0; got != want {
 		t.Errorf("PriceStep = %v, want %v", got, want)
 	}
+	if pp.PriceMemRational == nil || pp.PriceMemRational.Cmp(big.NewRat(577, 10000)) != 0 {
+		t.Errorf("PriceMemRational = %v, want 577/10000", pp.PriceMemRational)
+	}
+	if pp.PriceStepRational == nil || pp.PriceStepRational.Cmp(big.NewRat(721, 10000000)) != 0 {
+		t.Errorf("PriceStepRational = %v, want 721/10000000", pp.PriceStepRational)
+	}
 
 	base, wantBase := pp.RefScriptFeePerByteRational(), big.NewRat(15, 1)
 	if base.Cmp(wantBase) != 0 {

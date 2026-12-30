@@ -103,6 +103,13 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- The execution-unit fee is computed over exact rationals, as the ledger
+  computes it. Float arithmetic charged one lovelace too much whenever the
+  exact fee was a whole number. `ProtocolParameters` gains `PriceMemRational`
+  and `PriceStepRational`, set by the Ogmios, Koios, UTxO RPC and ouroboros
+  backends, and `ExecutionPricesRational`, which falls back to the shortest
+  decimal form of `PriceMem` and `PriceStep`.
+
 - `AddInput`, `AddReferenceInput`, `CollectFrom` and `ConsumeUTxO` no longer
   add an UTxO that was already added as a (reference) input a second time, as
   this produced an invalid transaction.
@@ -162,6 +169,9 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- gouroboros is updated to v0.230.1 and plutigo to v0.13.6.
+- Dijkstra handling is checked against the cardano-ledger golden transaction
+  and protocol parameters; see the Conformance section of the Dijkstra guide.
 - `backend/utxorpc` prefers `utxorpc.v1` and falls back to v1beta and then
   v1alpha only while the server reports a version `UNIMPLEMENTED`. On v1 it
   reads the Dijkstra guarding redeemer purpose from `EvalTx` and the

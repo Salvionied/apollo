@@ -3410,13 +3410,23 @@ func executionUnitFee(pp backend.ProtocolParameters, mem, steps int64) (int64, e
 	if mem == 0 && steps == 0 {
 		return 0, nil
 	}
-	fee := math.Ceil(float64(pp.PriceMem)*float64(mem) + float64(pp.PriceStep)*float64(steps))
-	// Out-of-range float-to-int conversion is implementation-defined; reject
-	// rather than sign a transaction with a corrupted fee. NaN fails this check too.
-	if !(fee >= 0 && fee < float64(math.MaxInt64)) {
+	// The ledger charges ceiling(priceMem*mem + priceSteps*steps) over exact
+	// rationals. Float arithmetic overshoots by a lovelace whenever that sum is
+	// a whole number, so the fee is computed exactly.
+	priceMem, priceStep := pp.ExecutionPricesRational()
+	if priceMem == nil || priceStep == nil || priceMem.Sign() < 0 || priceStep.Sign() < 0 || mem < 0 || steps < 0 {
 		return 0, errors.New("execution unit fee out of range")
 	}
-	return int64(fee), nil
+	total := new(big.Rat).Mul(priceMem, new(big.Rat).SetInt64(mem))
+	total.Add(total, new(big.Rat).Mul(priceStep, new(big.Rat).SetInt64(steps)))
+	fee, rem := new(big.Int).QuoRem(total.Num(), total.Denom(), new(big.Int))
+	if rem.Sign() > 0 {
+		fee.Add(fee, big.NewInt(1))
+	}
+	if !fee.IsInt64() {
+		return 0, errors.New("execution unit fee out of range")
+	}
+	return fee.Int64(), nil
 }
 
 func referenceScriptFeeForSize(refScriptSize int, pp backend.ProtocolParameters) (int64, error) {

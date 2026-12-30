@@ -34,6 +34,12 @@ func CloneProtocolParams(pp backend.ProtocolParameters) backend.ProtocolParamete
 	if pp.MinFeeReferenceScriptsMultiplierRational != nil {
 		pp.MinFeeReferenceScriptsMultiplierRational = new(big.Rat).Set(pp.MinFeeReferenceScriptsMultiplierRational)
 	}
+	if pp.PriceMemRational != nil {
+		pp.PriceMemRational = new(big.Rat).Set(pp.PriceMemRational)
+	}
+	if pp.PriceStepRational != nil {
+		pp.PriceStepRational = new(big.Rat).Set(pp.PriceStepRational)
+	}
 	return pp
 }
 
