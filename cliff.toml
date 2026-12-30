@@ -43,18 +43,17 @@ split_commits = false
 protect_breaking_commits = true
 tag_pattern = '^v2\.\d+\.\d+$'
 sort_commits = "oldest"
-commit_preprocessors = [
-  # Dependabot's older subject style.
-  { pattern = '^Build\(deps\): Bump', replace = "fix(deps): bump" },
-]
 commit_parsers = [
-  # GitHub Actions updates do not affect users of the library.
-  { message = '^\w+\(deps\)!?: bump (actions|github|golangci|andrewslotin)/', skip = true },
-  { message = '^\w+\(deps\)', group = "<!-- 5 -->Dependencies" },
+  # Dependabot prefixes Go module updates with fix and GitHub Actions updates,
+  # which do not affect users of the library, with ci.
+  { message = '^(feat|fix)\(deps\)', group = "<!-- 5 -->Dependencies" },
   { message = "^feat", group = "<!-- 0 -->Added" },
   { message = "^fix", group = "<!-- 1 -->Fixed" },
   { message = "^perf", group = "<!-- 2 -->Performance" },
   { message = "^refactor", group = "<!-- 3 -->Changed" },
   { message = "^revert", group = "<!-- 4 -->Reverted" },
+  # Breaking changes of the types skipped below.
+  { message = '^\w+(\([^()]+\))?!:', group = "<!-- 3 -->Changed" },
+  { footer = "^BREAKING[ -]CHANGE", group = "<!-- 3 -->Changed" },
   { message = ".*", skip = true },
 ]

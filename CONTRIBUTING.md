@@ -23,7 +23,8 @@ commit the same subject, because GitHub squashes under it instead of the title.
 
 - `feat`, `fix`, `perf`, `refactor` and `revert` appear in the changelog, with
   the scope if there is one: `fix(ogmios): reject scripts without CBOR`.
-- `docs`, `test`, `build`, `ci`, `chore` and `style` do not appear.
+- `docs`, `test`, `build`, `ci`, `chore` and `style` do not appear unless the
+  change is breaking, which lists it under Changed.
 - Mark a breaking change with `!`, and explain the migration in a
   `BREAKING CHANGE:` footer. The changelog copies the footer's first paragraph.
 
